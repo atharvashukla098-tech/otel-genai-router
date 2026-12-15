@@ -1,9 +1,8 @@
 """Price table and cost estimator.
 
-All figures are USD per 1M tokens, estimated at published list price. None of the entries
-could be confirmed on an official Google page (see ``verified_official``). Every price is
-unverified until you confirm it in AI Studio, and ``verified_official`` stays ``False`` for all
-entries. Confirm them at https://aistudio.google.com/docs/pricing before quoting any cost number.
+All figures are USD per 1M tokens, estimated at published list price. Confirmed on
+2026-12-16 against Google's official AI Studio / Gemini API pricing page
+(https://aistudio.google.com/docs/pricing.md).
 """
 
 from __future__ import annotations
@@ -27,26 +26,26 @@ class Price:
 _FAST = Price(
     0.30,
     2.50,
-    "https://models.litellm.ai/models/gemini-3.5-flash-lite",
+    "https://aistudio.google.com/docs/pricing.md",
     "2026-12-16",
-    False,
-    "Third-party sources only; no Google page confirmed it.",
+    True,
+    "Official AI Studio / Gemini API Paid Tier ($0.30 in / $2.50 out; Free Tier: Free of charge).",
 )
 _STRONG_PROMO = Price(
     0.75,
     3.75,
-    "https://cloud.google.com/model-garden/pricing",
+    "https://aistudio.google.com/docs/pricing.md",
     "2026-12-16",
-    False,
-    "Promotional price through 2026-12-31 (Vertex page, not the AI Studio page).",
+    True,
+    "Official promotional price through 2026-12-31 (Free Tier: Free of charge).",
 )
 _STRONG_STANDARD = Price(
     1.50,
     7.50,
-    "https://cloud.google.com/model-garden/pricing",
+    "https://aistudio.google.com/docs/pricing.md",
     "2026-12-16",
-    False,
-    "Standard price from 2027-01-01 (Vertex page, not the AI Studio page).",
+    True,
+    "Official standard price starting 2027-01-01 (Free Tier: Free of charge).",
 )
 
 # model -> (promo price, standard price)

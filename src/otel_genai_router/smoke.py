@@ -56,11 +56,12 @@ def main(out_path: str = "artifacts/smoke.json") -> int:
     results = []
     error_text = None
     for tier, model, thinking in plan:
-        kwargs = {}
+        config_kwargs: dict = {"http_options": types.HttpOptions(timeout=120_000)}
         if thinking is not None:
-            kwargs["config"] = types.GenerateContentConfig(
-                thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel(thinking))
+            config_kwargs["thinking_config"] = types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel(thinking)
             )
+        kwargs = {"config": types.GenerateContentConfig(**config_kwargs)}
         start = time.perf_counter()
         try:
             raw_resp = provider.client.models.generate_content(

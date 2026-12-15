@@ -29,9 +29,9 @@ def test_unknown_model_raises():
         estimate_cost("gemini-nope", 1, 1)
 
 
-def test_all_entries_flagged_unverified_with_source():
+def test_all_entries_verified_official_with_source():
     for promo, standard in PRICES.values():
         for p in (promo, standard):
-            assert p.verified_official is False
-            assert p.source_url.startswith("https://")
+            assert p.verified_official is True
+            assert p.source_url.startswith("https://aistudio.google.com/docs/pricing")
             assert p.retrieved == "2026-12-16"

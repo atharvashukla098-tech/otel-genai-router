@@ -88,7 +88,7 @@ def test_metadata_fields(summary):
     assert "n is small" in meta["note_small_n"]
     strong = meta["prices"]["gemini-3.8-flash"]
     assert strong["promo"]["output_per_m"] == 3.75 and strong["standard"]["output_per_m"] == 7.5
-    assert strong["promo"]["verified_official"] is False
+    assert strong["promo"]["verified_official"] is True
     assert "git_commit" in meta and "git_dirty" in meta and "run_date_utc" in meta
     json.dumps(summary)  # serialisable
 

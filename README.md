@@ -69,7 +69,7 @@ errors (for example 400 or 401) are not re-run, because they would fail the same
 ## Using this from another project
 
 Install from a local checkout (`pip install -e <path to this repo>`), or from the repository once it
-is public (`pip install git+<repo url TODO>`). Then:
+is public (`pip install git+https://github.com/atharvashukla098-tech/otel-genai-router.git`). Then:
 
 ```python
 from otel_genai_router.exporters import setup_tracing
@@ -88,11 +88,12 @@ print(result.final.route, result.final.response.text)
 
 ## Rate limits and chunked runs
 
-The official rate-limits page (`https://ai.google.dev/gemini-api/docs/rate-limits`) redirects to a
-JavaScript-only AI Studio page that could not be read. The free-tier limits are therefore
-unverified. Third-party figures are about 5 requests per minute and 20 per day for the strong model
-and 15 per minute and 500 per day for the fast model. Check your own limits in AI Studio. The
-default pacing (4.5 s fast, 13 s strong between requests) is deliberately conservative.
+The official rate-limits docs (`https://aistudio.google.com/docs/rate-limits.md`) state that project
+RPM/TPM/RPD limits for standard `gemini-3.8-flash` and `gemini-3.5-flash-lite` usage are dynamic per
+project and must be viewed in AI Studio (`https://aistudio.google.com/rate-limit`). Third-party
+estimates are about 5 requests per minute and 20 per day for the strong model and 15 per minute
+and 500 per day for the fast model. Check your own limits in AI Studio. The default pacing (4.5 s
+fast, 13 s strong between requests) is deliberately conservative.
 
 - Pacing: `--min-interval-fast`, `--min-interval-strong`, `--sleep-between-keys`, or the env vars
   `BENCH_MIN_INTERVAL_FAST`, `BENCH_MIN_INTERVAL_STRONG`, `BENCH_SLEEP_BETWEEN_KEYS`. A CLI flag
@@ -166,16 +167,15 @@ checks). No model grades another model. Output format is strict: extra prose fai
 
 - Costs are estimates computed from list prices in `src/otel_genai_router/pricing.py`, not billed
   amounts. The free tier bills 0.
-- Every price in `pricing.py` is unverified until you confirm it in AI Studio. Every price entry
-  has `verified_official=False`. The official AI Studio pricing and rate-limit
-  pages could not be read when the code was written, so values come from a Google Cloud Vertex page
-  and third-party trackers. TODO: confirm at https://aistudio.google.com/docs/pricing and
-  https://aistudio.google.com/docs/rate-limits, then update `pricing.py` with the source and set the
-  flag.
-- The strong model has a promotional price through 2026-12-31 and a higher standard price from
-  2027-01-01 (per the Vertex page). Both estimates are reported.
-- Thinking tokens are counted as output tokens (`candidates + thoughts`). This is unverified; the
-  smoke script prints the raw usage fields so you can check.
+- Every price in `pricing.py` (`verified_official=True`) was confirmed on 2026-12-16 against the
+  official Gemini API / AI Studio pricing doc (`https://aistudio.google.com/docs/pricing.md`):
+  `gemini-3.5-flash-lite` at `$0.30` input / `$2.50` output per 1M tokens, and `gemini-3.8-flash` at
+  `$0.75 / $3.75` promotional through 2026-12-31 and `$1.50 / $7.50` standard from 2027-01-01.
+  Per-project Free Tier RPM/RPD quotas are not published in that doc and must still be checked at
+  https://aistudio.google.com/rate-limit.
+- The official pricing doc explicitly states "Output price (including thinking tokens)", so
+  `providers/gemini.py` maps output tokens as `candidates + thoughts`. Exact raw `usage_metadata`
+  fields printed by `smoke` remain worth checking on `gemini-3.8-flash`.
 - SDK call: the adapter uses `client.models.generate_content` with `temperature=0` and
   `max_output_tokens=4096`. `client.interactions.create` exists in the installed `google-genai`
   3.9.0, but its request body is untyped, so it was not used. The choice is isolated in

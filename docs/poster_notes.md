@@ -16,7 +16,7 @@ Facts that are true from the code today. Every measured number is a TODO to fill
 - Router rule v1: type-based tier, 6000-character length override, one validation escalation for
   the fast tier, backoff on 429/5xx (max 4 retries).
 - Tracing: OpenTelemetry GenAI spans to JSONL, no collector.
-- Cost: estimated at list price, not billed. Prices verified against official page: TODO.
+- Cost: estimated at list price, not billed. Prices verified against official page: confirmed on 2026-12-16 at https://aistudio.google.com/docs/pricing.md (gemini-3.5-flash-lite: $0.30/$2.50 per 1M; gemini-3.8-flash: $0.75/$3.75 promo through 2026-12-31, $1.50/$7.50 standard from 2027-01-01; output price includes thinking tokens).
 - Versions: google-genai, opentelemetry, Python: TODO copy from summary.json.
 
 ## Results (all TODO)
@@ -36,10 +36,10 @@ Facts that are true from the code today. Every measured number is a TODO to fill
 
 ## Limits to state
 - Small n; wide intervals; repeats not independent.
-- Costs are estimates; price sources and verification status: TODO.
+- Costs are estimates; price sources and verification status: verified against https://aistudio.google.com/docs/pricing.md on 2026-12-16 (`verified_official=True`).
 - One provider, one prompt set, one run date: TODO.
 - Span attributes follow a semantic convention in Development status.
 
 ## Open items
-- TODO: LICENSE holder name.
-- TODO: public repo URL.
+- LICENSE holder: Atharva Shukla (`LICENSE`).
+- Public repo URL: https://github.com/atharvashukla098-tech/otel-genai-router
