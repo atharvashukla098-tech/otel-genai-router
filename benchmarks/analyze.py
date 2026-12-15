@@ -1,0 +1,243 @@
+"""Turn ``raw_runs.jsonl`` into ``summary.json``. Every number is computed from the raw rows.
+
+Definitions
+- A *key* is one (prompt_id, arm, repeat). Its outcome is its last row (the final attempt after
+  any escalation or fallback). It passes only if status is ok and the deterministic grader passed;
+  errors count as failures.
+- Pass-rate confidence intervals are 95% Wilson intervals (z = 1.96) over keys. Repeats of the
+  same prompt are not independent samples, so the intervals are optimistic.
+- Latency per key is the sum of the wall-clock latency of each of its rows (last request of each
+  attempt; backoff sleeps and pacing waits excluded). Percentiles use linear interpolation
+  between order statistics (the same as numpy's default).
+- Costs are estimated at published list prices (see ``metadata.prices``) from token counts,
+  summed over all rows, so escalations and fallbacks are included.
+
+    python benchmarks/analyze.py --raw artifacts/raw_runs.jsonl --out artifacts/summary.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import math
+import platform
+import subprocess
+import sys
+from importlib import metadata as importlib_metadata
+from pathlib import Path
+
+import graders
+from otel_genai_router.pricing import PRICES
+from otel_genai_router.router import ROUTER_RULE_VERSION
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ARTIFACTS = REPO_ROOT / "artifacts"
+SMALL_N_NOTE = (
+    "n is small (27 prompts x 3 repeats per arm); confidence intervals are wide and repeats of "
+    "the same prompt are not independent samples."
+)
+TIERS = ("fast", "strong")
+LATENCY_DEFINITION = "per key: sum of the last-request wall-clock latency of each attempt row"
+COST_NOTE = "Estimated at published API list price from token counts; not a billed amount."
+
+
+def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
+    """95% Wilson score interval for a proportion; None when n is 0."""
+    if n == 0:
+        return None
+    p = successes / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return max(0.0, centre - margin), min(1.0, centre + margin)
+
+
+def percentile(values: list[float], q: float) -> float | None:
+    """Linear-interpolation percentile, q in [0, 100]."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    pos = (len(ordered) - 1) * q / 100
+    lo = math.floor(pos)
+    hi = math.ceil(pos)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+
+
+def load_rows(path) -> list[dict]:
+    rows = []
+    with Path(path).open(encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                rows.append(json.loads(line))
+    return rows
+
+
+def group_keys(rows: list[dict]) -> dict[tuple, list[dict]]:
+    keys: dict[tuple, list[dict]] = {}
+    for row in rows:
+        keys.setdefault((row["prompt_id"], row["arm"], row["repeat"]), []).append(row)
+    for group in keys.values():
+        group.sort(key=lambda r: r["attempt_index"])
+    return keys
+
+
+def _sum(rows: list[dict], field: str) -> float:
+    return sum(r[field] or 0 for r in rows)
+
+
+def stats_for(keys: list[list[dict]]) -> dict:
+    """Statistics over a list of keys (each a list of attempt rows)."""
+    rows = [r for group in keys for r in group]
+    finals = [group[-1] for group in keys]
+    passes = sum(1 for f in finals if f["status"] == "ok" and f["grader_pass"] is True)
+    n = len(keys)
+    interval = wilson(passes, n)
+    latencies = [
+        sum(r["latency_ms"] for r in group if r["latency_ms"] is not None)
+        for group in keys
+        if any(r["latency_ms"] is not None for r in group)
+    ]
+    promo = _sum(rows, "cost_usd_est_promo")
+    standard = _sum(rows, "cost_usd_est_standard")
+    return {
+        "keys": n,
+        "passes": passes,
+        "pass_rate": passes / n if n else None,
+        "wilson95": list(interval) if interval else None,
+        "tokens": {
+            "input": int(_sum(rows, "input_tokens")),
+            "output": int(_sum(rows, "output_tokens")),
+            "reasoning": int(_sum(rows, "reasoning_tokens")),
+        },
+        "cost_usd_est": {
+            "promo": {"total": promo, "per_key": promo / n if n else None},
+            "standard": {"total": standard, "per_key": standard / n if n else None},
+        },
+        "latency_ms": {
+            "p50": percentile(latencies, 50),
+            "p95": percentile(latencies, 95),
+            "n": len(latencies),
+        },
+        "route_split": {
+            "rows_by_tier": {t: sum(1 for r in rows if r["tier"] == t) for t in TIERS},
+            "final_by_tier": {
+                t: sum(1 for f in finals if f["tier"] == t) for t in ("fast", "strong")
+            },
+        },
+        "counts": {
+            "rows": len(rows),
+            "fallback_rows": sum(1 for r in rows if r["fallback"]),
+            "validation_escalations": sum(
+                1 for r in rows if r["fallback_reason"] == "validation_escalation"
+            ),
+            "provider_fallbacks": sum(
+                1 for r in rows if r["fallback"] and r["fallback_reason"] != "validation_escalation"
+            ),
+            "http_429": int(_sum(rows, "http_429_count")),
+            "retries": int(_sum(rows, "retries")),
+            "error_rows": sum(1 for r in rows if r["status"] == "error"),
+            "failed_keys": sum(1 for f in finals if f["status"] == "error"),
+        },
+    }
+
+
+def _version(package: str) -> str | None:
+    try:
+        return importlib_metadata.version(package)
+    except importlib_metadata.PackageNotFoundError:
+        return None
+
+
+def _git(*args: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True, timeout=20
+        )
+        return out.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def collect_metadata(rows: list[dict], *, fixture: bool) -> dict:
+    status = _git("status", "--porcelain")
+    stamps = sorted(r["ts_utc"] for r in rows)
+    return {
+        "fixture": fixture,
+        "python": platform.python_version(),
+        "packages": {
+            name: _version(name)
+            for name in (
+                "google-genai",
+                "opentelemetry-api",
+                "opentelemetry-sdk",
+                "jsonschema",
+                "matplotlib",
+            )
+        },
+        "models": sorted({r["model"] for r in rows}),
+        "run_date_utc": {"first": stamps[0], "last": stamps[-1]} if stamps else None,
+        "git_commit": _git("rev-parse", "HEAD"),
+        "git_dirty": bool(status) if status is not None else None,
+        "prompts_sha256": graders.prompts_sha256(),
+        "router_rule_version": ROUTER_RULE_VERSION,
+        "latency_definition": LATENCY_DEFINITION,
+        "cost_note": COST_NOTE,
+        "prices": {
+            model: {
+                label: dataclasses.asdict(price)
+                for label, price in zip(("promo", "standard"), pair, strict=True)
+            }
+            for model, pair in PRICES.items()
+        },
+        "note_small_n": SMALL_N_NOTE,
+    }
+
+
+def summarize(rows: list[dict]) -> dict:
+    flags = {bool(r.get("fixture")) for r in rows}
+    if len(flags) > 1:
+        raise ValueError("raw rows mix fixture and real rows; refusing to summarize")
+    keys = group_keys(rows)
+    arms: dict[str, dict] = {}
+    for arm in sorted({k[1] for k in keys}):
+        arm_keys = {k: g for k, g in keys.items() if k[1] == arm}
+        entry = stats_for(list(arm_keys.values()))
+        entry["by_task_type"] = {
+            tt: stats_for([g for g in arm_keys.values() if g[0]["task_type"] == tt])
+            for tt in sorted({g[0]["task_type"] for g in arm_keys.values()})
+        }
+        arms[arm] = entry
+    return {"metadata": collect_metadata(rows, fixture=flags == {True}), "arms": arms}
+
+
+def _inside(path: Path, parent: Path) -> bool:
+    return path.resolve() == parent.resolve() or parent.resolve() in path.resolve().parents
+
+
+def main(argv=None) -> int:
+    p = argparse.ArgumentParser(description="Summarize raw_runs.jsonl into summary.json")
+    p.add_argument("--raw", default=str(ARTIFACTS / "raw_runs.jsonl"))
+    p.add_argument("--out", default=str(ARTIFACTS / "summary.json"))
+    args = p.parse_args(argv)
+    rows = load_rows(args.raw)
+    if not rows:
+        print(f"no rows in {args.raw}", file=sys.stderr)
+        return 2
+    try:
+        summary = summarize(rows)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    out = Path(args.out)
+    if summary["metadata"]["fixture"] and _inside(out, ARTIFACTS):
+        print("refusing to write a fixture summary into artifacts/", file=sys.stderr)
+        return 2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

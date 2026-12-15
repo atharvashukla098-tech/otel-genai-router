@@ -1,0 +1,108 @@
+import json
+from pathlib import Path
+
+import pytest
+
+import analyze
+import graders
+
+FIXTURE = Path(__file__).parent / "fixtures" / "synthetic_raw_runs.jsonl"
+
+
+@pytest.fixture(scope="module")
+def rows():
+    return analyze.load_rows(FIXTURE)
+
+
+@pytest.fixture(scope="module")
+def summary(rows):
+    return analyze.summarize(rows)
+
+
+def test_wilson_matches_hand_computed_values():
+    lo, hi = analyze.wilson(0, 10)
+    assert lo == 0.0 and hi == pytest.approx(0.2775, abs=1e-3)
+    lo, hi = analyze.wilson(10, 10)
+    assert hi == 1.0 and lo == pytest.approx(0.7225, abs=1e-3)
+    lo, hi = analyze.wilson(5, 10)
+    assert (lo, hi) == (pytest.approx(0.2366, abs=1e-3), pytest.approx(0.7634, abs=1e-3))
+    assert analyze.wilson(0, 0) is None
+
+
+def test_percentile_linear_interpolation():
+    assert analyze.percentile([1, 2, 3, 4], 50) == 2.5
+    assert analyze.percentile([4, 1, 3, 2], 95) == pytest.approx(3.85)
+    assert analyze.percentile([7], 95) == 7
+    assert analyze.percentile([], 50) is None
+
+
+def test_fixture_rows_are_all_flagged():
+    rows = analyze.load_rows(FIXTURE)
+    assert rows and all(r["fixture"] is True for r in rows)
+
+
+def test_summary_counts_match_independent_tally(rows, summary):
+    assert set(summary["arms"]) == {"A", "B", "C"}
+    for arm in "ABC":
+        arm_rows = [r for r in rows if r["arm"] == arm]
+        finals = {}
+        for r in arm_rows:
+            k = (r["prompt_id"], r["repeat"])
+            if k not in finals or r["attempt_index"] > finals[k]["attempt_index"]:
+                finals[k] = r
+        stats = summary["arms"][arm]
+        assert stats["keys"] == len(finals) == 54
+        assert stats["passes"] == sum(1 for f in finals.values() if f["grader_pass"] is True)
+        assert stats["pass_rate"] == stats["passes"] / 54
+        lo, hi = stats["wilson95"]
+        assert 0 <= lo <= stats["pass_rate"] <= hi <= 1
+        assert stats["counts"]["rows"] == len(arm_rows)
+        assert stats["counts"]["http_429"] == sum(r["http_429_count"] for r in arm_rows)
+        assert stats["tokens"]["input"] == sum(r["input_tokens"] or 0 for r in arm_rows)
+        assert stats["cost_usd_est"]["promo"]["total"] == pytest.approx(
+            sum(r["cost_usd_est_promo"] or 0 for r in arm_rows)
+        )
+        assert stats["cost_usd_est"]["standard"]["total"] >= stats["cost_usd_est"]["promo"]["total"]
+
+
+def test_summary_has_special_cases_and_per_task_type(summary):
+    a, b, c = (summary["arms"][x] for x in "ABC")
+    assert a["counts"]["failed_keys"] == 1 and a["counts"]["http_429"] == 5
+    assert b["counts"]["provider_fallbacks"] == 1 and b["counts"]["validation_escalations"] >= 1
+    assert c["counts"]["fallback_rows"] == 0
+    assert c["route_split"]["rows_by_tier"]["strong"] == 0
+    assert a["route_split"]["rows_by_tier"]["fast"] == 0
+    for stats in summary["arms"].values():
+        assert set(stats["by_task_type"]) == {"classification", "extraction", "reasoning"}
+        assert all(t["keys"] == 18 for t in stats["by_task_type"].values())
+        assert stats["latency_ms"]["p50"] <= stats["latency_ms"]["p95"]
+
+
+def test_metadata_fields(summary):
+    meta = summary["metadata"]
+    assert meta["fixture"] is True
+    assert meta["prompts_sha256"] == graders.prompts_sha256()
+    assert meta["router_rule_version"] == "v1"
+    assert meta["python"] and "google-genai" in meta["packages"]
+    assert set(meta["models"]) == {"gemini-3.5-flash-lite", "gemini-3.8-flash"}
+    assert "n is small" in meta["note_small_n"]
+    strong = meta["prices"]["gemini-3.8-flash"]
+    assert strong["promo"]["output_per_m"] == 3.75 and strong["standard"]["output_per_m"] == 7.5
+    assert strong["promo"]["verified_official"] is False
+    assert "git_commit" in meta and "git_dirty" in meta and "run_date_utc" in meta
+    json.dumps(summary)  # serialisable
+
+
+def test_mixed_fixture_and_real_rows_are_rejected(rows):
+    real = dict(rows[0], fixture=False)
+    with pytest.raises(ValueError):
+        analyze.summarize([*rows[:3], real])
+
+
+def test_cli_writes_summary_to_given_path_and_refuses_artifacts(tmp_path):
+    out = tmp_path / "summary.json"
+    assert analyze.main(["--raw", str(FIXTURE), "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["metadata"]["fixture"] is True
+    refused = analyze.ARTIFACTS / "summary.json"
+    assert analyze.main(["--raw", str(FIXTURE), "--out", str(refused)]) == 2
+    assert not refused.exists()

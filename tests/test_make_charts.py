@@ -1,0 +1,66 @@
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+import analyze
+import make_charts
+
+FIXTURE = Path(__file__).parent / "fixtures" / "synthetic_raw_runs.jsonl"
+NAMES = ["cost_vs_passrate.png", "latency_p50_p95.png", "routing_split.png"]
+
+
+@pytest.fixture(scope="module")
+def summary():
+    return analyze.summarize(analyze.load_rows(FIXTURE))
+
+
+def png_info(path):
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", data[16:24])
+    idx = data.index(b"pHYs")
+    ppu_x, ppu_y, unit = struct.unpack(">IIB", data[idx + 4 : idx + 13])
+    return width, height, ppu_x, ppu_y, unit
+
+
+def test_three_charts_at_300_dpi(summary, tmp_path):
+    paths = make_charts.make_charts(summary, tmp_path)
+    assert [p.name for p in paths] == NAMES
+    for path in paths:
+        width, height, ppu_x, ppu_y, unit = png_info(path)
+        assert (width, height) == (2400, 1500)  # 8 x 5 inches at 300 DPI
+        assert unit == 1 and round(ppu_x * 0.0254) == 300 == round(ppu_y * 0.0254)
+
+
+def test_fixture_charts_refused_inside_artifacts(summary):
+    with pytest.raises(ValueError):
+        make_charts.make_charts(summary, make_charts.ARTIFACTS / "charts")
+    assert not (make_charts.ARTIFACTS / "charts").exists()
+
+
+def test_fixture_watermark_drawn_only_for_fixture(summary, tmp_path, monkeypatch):
+    texts = []
+    original = make_charts.plt.Figure.text
+
+    def spy(self, x, y, s, *a, **k):
+        texts.append(s)
+        return original(self, x, y, s, *a, **k)
+
+    monkeypatch.setattr(make_charts.plt.Figure, "text", spy)
+    make_charts.make_charts(summary, tmp_path / "fixture")
+    assert texts.count("SYNTHETIC FIXTURE") == 3
+    texts.clear()
+    real = json.loads(json.dumps(summary))
+    real["metadata"]["fixture"] = False
+    make_charts.make_charts(real, tmp_path / "real")
+    assert "SYNTHETIC FIXTURE" not in texts and len(texts) == 3
+
+
+def test_cli_reads_summary_and_writes_charts(summary, tmp_path):
+    src = tmp_path / "summary.json"
+    src.write_text(json.dumps(summary))
+    assert make_charts.main(["--summary", str(src), "--out", str(tmp_path / "c")]) == 0
+    assert all((tmp_path / "c" / n).exists() for n in NAMES)
+    assert make_charts.main(["--summary", str(src), "--out", str(make_charts.ARTIFACTS)]) == 2
