@@ -5,6 +5,7 @@ import sys
 
 def test_no_key_exits_2_without_network_client():
     env = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
+    env["OTEL_GENAI_ROUTER_NO_DOTENV"] = "1"
     code = (
         "import sys; from otel_genai_router import smoke; rc = smoke.main(); "
         "assert 'google.genai' not in sys.modules; sys.exit(rc)"
