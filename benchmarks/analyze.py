@@ -11,6 +11,9 @@ Definitions
   between order statistics (the same as numpy's default).
 - Costs are estimated at published list prices (see ``metadata.prices``) from token counts,
   summed over all rows, so escalations and fallbacks are included.
+- Resume re-runs keys whose last attempt ended in a retryable error and appends rows with a
+  higher ``attempt`` number. Superseded attempts stay in ``raw_runs.jsonl`` but are excluded from
+  totals; their count is reported (``counts.superseded_error_rows``, ``counts.reattempted_keys``).
 
     python benchmarks/analyze.py --raw artifacts/raw_runs.jsonl --out artifacts/summary.json
 """
@@ -73,21 +76,42 @@ def load_rows(path) -> list[dict]:
     return rows
 
 
-def group_keys(rows: list[dict]) -> dict[tuple, list[dict]]:
-    keys: dict[tuple, list[dict]] = {}
+def group_keys(rows: list[dict]) -> tuple[dict[tuple, list[dict]], dict[tuple, dict]]:
+    """Group rows by key, keeping only the rows of each key's highest run ``attempt``.
+
+    Returns ``(keys, info)``; ``info[key]`` has ``attempts`` (the highest attempt number) and
+    ``superseded_error_rows`` (error rows that belong to older attempts of that key).
+    """
+    everything: dict[tuple, list[dict]] = {}
     for row in rows:
-        keys.setdefault((row["prompt_id"], row["arm"], row["repeat"]), []).append(row)
-    for group in keys.values():
-        group.sort(key=lambda r: r["attempt_index"])
-    return keys
+        everything.setdefault((row["prompt_id"], row["arm"], row["repeat"]), []).append(row)
+    keys: dict[tuple, list[dict]] = {}
+    info: dict[tuple, dict] = {}
+    for key, group in everything.items():
+        latest = max(r.get("attempt", 1) for r in group)
+        keys[key] = sorted(
+            (r for r in group if r.get("attempt", 1) == latest), key=lambda r: r["attempt_index"]
+        )
+        info[key] = {
+            "attempts": latest,
+            "superseded_error_rows": sum(
+                1 for r in group if r.get("attempt", 1) < latest and r["status"] == "error"
+            ),
+        }
+    return keys, info
 
 
 def _sum(rows: list[dict], field: str) -> float:
     return sum(r[field] or 0 for r in rows)
 
 
-def stats_for(keys: list[list[dict]]) -> dict:
-    """Statistics over a list of keys (each a list of attempt rows)."""
+def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
+    """Statistics over a list of keys (each a list of attempt rows).
+
+    ``info`` is an optional parallel list of per-key dicts from ``group_keys``.
+    """
+    if info is None:
+        info = [{"attempts": 1, "superseded_error_rows": 0}] * len(keys)
     rows = [r for group in keys for r in group]
     finals = [group[-1] for group in keys]
     passes = sum(1 for f in finals if f["status"] == "ok" and f["grader_pass"] is True)
@@ -138,6 +162,8 @@ def stats_for(keys: list[list[dict]]) -> dict:
             "retries": int(_sum(rows, "retries")),
             "error_rows": sum(1 for r in rows if r["status"] == "error"),
             "failed_keys": sum(1 for f in finals if f["status"] == "error"),
+            "reattempted_keys": sum(1 for i in info if i["attempts"] > 1),
+            "superseded_error_rows": sum(i["superseded_error_rows"] for i in info),
         },
     }
 
@@ -214,18 +240,27 @@ def summarize(rows: list[dict]) -> dict:
     if len(flags) > 1:
         raise ValueError("raw rows mix fixture and real rows; refusing to summarize")
     settings = arm_settings(rows)
-    keys = group_keys(rows)
+    keys, info = group_keys(rows)
     arms: dict[str, dict] = {}
     for arm in sorted({k[1] for k in keys}):
         arm_keys = {k: g for k, g in keys.items() if k[1] == arm}
-        entry = stats_for(list(arm_keys.values()))
-        entry["by_task_type"] = {
-            tt: stats_for([g for g in arm_keys.values() if g[0]["task_type"] == tt])
-            for tt in sorted({g[0]["task_type"] for g in arm_keys.values()})
-        }
+        entry = stats_for(list(arm_keys.values()), [info[k] for k in arm_keys])
+        entry["by_task_type"] = {}
+        for tt in sorted({g[0]["task_type"] for g in arm_keys.values()}):
+            sub = [k for k, g in arm_keys.items() if g[0]["task_type"] == tt]
+            entry["by_task_type"][tt] = stats_for(
+                [arm_keys[k] for k in sub], [info[k] for k in sub]
+            )
         arms[arm] = entry
     metadata = collect_metadata(rows, fixture=flags == {True})
     metadata["arm_settings"] = settings
+    metadata["reattempts"] = {
+        "keys": sum(1 for i in info.values() if i["attempts"] > 1),
+        "by_arm": {
+            arm: sum(1 for k, i in info.items() if k[1] == arm and i["attempts"] > 1)
+            for arm in sorted({k[1] for k in info})
+        },
+    }
     return {"metadata": metadata, "arms": arms}
 
 

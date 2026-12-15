@@ -131,3 +131,27 @@ def test_arm_settings_records_thinking_level_per_arm():
 def test_arm_settings_rejects_mixed_levels_in_one_arm():
     with pytest.raises(ValueError, match="mixed thinking_level"):
         analyze.summarize([_row("D", "LOW"), _row("D", "HIGH", 2)])
+
+
+def _attempt_row(attempt, status, repeat=1):
+    row = _row("A", None, repeat)
+    row["attempt"] = attempt
+    row["status"] = status
+    row["grader_pass"] = True if status == "ok" else None
+    return row
+
+
+def test_latest_attempt_supersedes_older_error_rows():
+    rows = [_attempt_row(1, "error"), _attempt_row(2, "ok"), _attempt_row(1, "ok", repeat=2)]
+    summary = analyze.summarize(rows)
+    arm = summary["arms"]["A"]
+    assert arm["keys"] == 2 and arm["passes"] == 2 and arm["counts"]["rows"] == 2
+    assert arm["counts"]["reattempted_keys"] == 1
+    assert arm["counts"]["superseded_error_rows"] == 1
+    assert arm["counts"]["failed_keys"] == 0
+    assert summary["metadata"]["reattempts"] == {"keys": 1, "by_arm": {"A": 1}}
+
+
+def test_fixture_rows_without_attempt_report_no_reattempts(summary):
+    assert summary["metadata"]["reattempts"]["keys"] == 0
+    assert all(a["counts"]["reattempted_keys"] == 0 for a in summary["arms"].values())

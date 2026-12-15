@@ -3,7 +3,9 @@ and D (always strong with thinking_level LOW; see ``router.ARM_D_DEFINITION``).
 
 Loop order is repeat -> prompt -> arm, so an interrupted run is still balanced. Every call is
 appended to ``<out>/raw_runs.jsonl`` (failures included) and the run is resumable on the key
-``(prompt_id, arm, repeat)``. ``--dry-run`` uses the offline fake provider and never touches the
+``(prompt_id, arm, repeat)``. On resume, keys whose latest attempt ended in a retryable error
+(transport, 429, 5xx) are re-run and appended with ``attempt`` + 1; older rows are kept. Graded
+failures and non-retryable 4xx errors are not re-run. ``--dry-run`` uses the offline fake provider and never touches the
 network or the default ``artifacts/`` directory.
 
     python benchmarks/run_benchmark.py --dry-run --out <temp dir>
@@ -40,6 +42,7 @@ ROW_FIELDS = (
     "task_type",
     "arm",
     "repeat",
+    "attempt",
     "attempt_index",
     "model",
     "route",
@@ -93,21 +96,50 @@ class PacedRecordingProvider:
             self.calls.append({"latency_ms": (time.perf_counter() - start) * 1000, "ok": ok})
 
 
-def load_done_keys(raw_path: Path) -> set[tuple[str, str, int]]:
-    done: set[tuple[str, str, int]] = set()
+def load_key_state(raw_path: Path) -> dict[tuple[str, str, int], dict]:
+    """Per key, the outcome of its latest run attempt (rows without ``attempt`` count as 1).
+
+    The final row of an attempt is the one with the highest ``attempt_index``.
+    """
+    best: dict[tuple[str, str, int], tuple[int, int, dict]] = {}
     if not raw_path.exists():
-        return done
+        return {}
     with raw_path.open(encoding="utf-8") as fh:
         for line in fh:
             try:
                 row = json.loads(line)
-                done.add((row["prompt_id"], row["arm"], int(row["repeat"])))
-            except (ValueError, KeyError):
+                key = (row["prompt_id"], row["arm"], int(row["repeat"]))
+                order = (int(row.get("attempt") or 1), int(row.get("attempt_index") or 0))
+            except (ValueError, KeyError, TypeError):
                 continue  # a partially written trailing line is ignored
-    return done
+            if key not in best or order >= best[key][:2]:
+                best[key] = (*order, row)
+    return {
+        key: {
+            "attempt": attempt,
+            "final_status": row.get("status"),
+            "final_error_code": row.get("error_code"),
+        }
+        for key, (attempt, _index, row) in best.items()
+    }
 
 
-def build_rows(run_id: str, prompt: dict, arm: str, repeat: int, result, call_log: list) -> list:
+def is_retryable_state(state: dict) -> bool:
+    """A key is re-run when its latest attempt ended in a transport, 429 or 5xx error."""
+    if state["final_status"] != "error":
+        return False
+    code = state["final_error_code"]
+    return code is None or code == 429 or code >= 500
+
+
+def load_done_keys(raw_path: Path) -> set[tuple[str, str, int]]:
+    """Keys that will not be re-run: finished, graded, or failed with a non-retryable error."""
+    return {k for k, s in load_key_state(raw_path).items() if not is_retryable_state(s)}
+
+
+def build_rows(
+    run_id: str, prompt: dict, arm: str, repeat: int, result, call_log: list, attempt: int = 1
+) -> list:
     rows, cursor = [], 0
     for index, att in enumerate(result.attempts):
         chunk = call_log[cursor : cursor + att.retries + 1]
@@ -121,6 +153,7 @@ def build_rows(run_id: str, prompt: dict, arm: str, repeat: int, result, call_lo
                 "task_type": prompt["task_type"],
                 "arm": arm,
                 "repeat": repeat,
+                "attempt": attempt,
                 "attempt_index": index,
                 "model": att.model,
                 "route": att.route,
@@ -168,7 +201,8 @@ def run_benchmark(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_path = out_dir / "raw_runs.jsonl"
-    done = load_done_keys(raw_path)
+    state = load_key_state(raw_path)
+    done = {k for k, s in state.items() if not is_retryable_state(s)}
     paced = PacedRecordingProvider(provider, intervals, clock=clock, sleep=sleep)
     tracer = setup_tracing(out_dir / "traces.jsonl", console=False).get_tracer("otel_genai_router")
     run_id = uuid.uuid4().hex[:12]
@@ -177,6 +211,7 @@ def run_benchmark(
         "keys_total": total,
         "keys_skipped": 0,
         "keys_run": 0,
+        "keys_retried": 0,
         "calls": 0,
         "stopped": None,
     }
@@ -203,7 +238,12 @@ def run_benchmark(
                     config=config,
                     models=models,
                 )
-                rows = build_rows(run_id, prompt, arm, repeat, result, paced.calls[before:])
+                run_attempt = state[key]["attempt"] + 1 if key in state else 1
+                if key in state:
+                    stats["keys_retried"] += 1
+                rows = build_rows(
+                    run_id, prompt, arm, repeat, result, paced.calls[before:], run_attempt
+                )
                 with raw_path.open("a", encoding="utf-8", newline="\n") as fh:
                     fh.write("".join(json.dumps(r) + "\n" for r in rows))
                     fh.flush()

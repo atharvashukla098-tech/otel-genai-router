@@ -225,3 +225,71 @@ def test_arm_d_rows_record_low_thinking_and_abc_do_not(tmp_path):
     assert rows["D"]["thinking_level"] == "LOW" and rows["D"]["tier"] == "strong"
     assert all(rows[a]["thinking_level"] is None for a in "ABC")
     assert paced_levels.count("LOW") == 1 and paced_levels.count(None) == 3
+
+
+NO_RETRY = RouterConfig(sleep=lambda _s: None, max_retries=0)
+FIVE = PROMPTS[:5]
+
+
+def run_c(out, provider, **kw):
+    kw.setdefault("config", NO_RETRY)
+    return rb.run_benchmark(
+        FIVE,
+        provider,
+        out,
+        arms=["C"],
+        repeats=1,
+        models=MODELS,
+        log=lambda _m: None,
+        **kw,
+    )
+
+
+def test_resume_retries_only_retryable_error_keys_and_keeps_old_rows(tmp_path):
+    first = FakeProvider(default=Response("dry-run", 100, 10))
+    first.script.extend([ProviderError(429, "q"), Response("dry-run", 1, 1)])
+    first.script.extend([ProviderError(503, "s"), ProviderError(None, "net"), Response("x", 1, 1)])
+    run_c(tmp_path, first)
+    assert [r["status"] for r in read_rows(tmp_path)] == ["error", "ok", "error", "error", "ok"]
+    second = FakeProvider(default=Response("dry-run", 100, 10))
+    stats = run_c(tmp_path, second)
+    assert stats["keys_retried"] == 3 and stats["keys_run"] == 3 and stats["keys_skipped"] == 2
+    assert len(second.calls) == 3
+    rows = read_rows(tmp_path)
+    assert len(rows) == 8
+    assert [r["attempt"] for r in rows[:5]] == [1] * 5
+    assert [r["attempt"] for r in rows[5:]] == [2] * 3
+    assert all(r["status"] == "ok" for r in rows[5:])
+    third = FakeProvider()
+    assert run_c(tmp_path, third)["keys_run"] == 0 and third.calls == []
+
+
+def test_graded_failure_and_non_retryable_4xx_are_not_retried(tmp_path):
+    first = FakeProvider([ProviderError(400, "bad"), Response("wrong answer", 1, 1)])
+    first.default = Response("wrong answer", 1, 1)
+    run_c(tmp_path, first)
+    rows = read_rows(tmp_path)
+    assert rows[0]["error_code"] == 400 and rows[1]["status"] == "ok"
+    second = FakeProvider()
+    stats = run_c(tmp_path, second)
+    assert stats["keys_run"] == 0 and stats["keys_retried"] == 0 and second.calls == []
+
+
+def test_two_consecutive_failures_give_attempt_three(tmp_path):
+    for expected in (1, 2):
+        provider = FakeProvider([ProviderError(429, "q")] * 5)
+        run_c(tmp_path, provider)
+        assert {r["attempt"] for r in read_rows(tmp_path)} == set(range(1, expected + 1))
+    run_c(tmp_path, FakeProvider(default=Response("dry-run", 1, 1)))
+    rows = read_rows(tmp_path)
+    assert {r["attempt"] for r in rows} == {1, 2, 3}
+    assert all(r["status"] == "ok" for r in rows if r["attempt"] == 3)
+
+
+def test_load_key_state_treats_rows_without_attempt_as_attempt_one(tmp_path):
+    path = tmp_path / "raw_runs.jsonl"
+    old = {"prompt_id": "p", "arm": "A", "repeat": 1, "attempt_index": 0, "status": "ok"}
+    path.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    assert rb.load_key_state(path) == {
+        ("p", "A", 1): {"attempt": 1, "final_status": "ok", "final_error_code": None}
+    }
