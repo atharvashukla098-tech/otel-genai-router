@@ -293,3 +293,97 @@ def test_load_key_state_treats_rows_without_attempt_as_attempt_one(tmp_path):
     assert rb.load_key_state(path) == {
         ("p", "A", 1): {"attempt": 1, "final_status": "ok", "final_error_code": None}
     }
+
+
+def test_env_pacing_defaults_and_cli_precedence(monkeypatch):
+    for name in (
+        "BENCH_MIN_INTERVAL_FAST",
+        "BENCH_MIN_INTERVAL_STRONG",
+        "BENCH_SLEEP_BETWEEN_KEYS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    args = rb.parse_args([])
+    assert (args.min_interval_fast, args.min_interval_strong, args.sleep_between_keys) == (
+        4.5,
+        13.0,
+        0.0,
+    )
+    monkeypatch.setenv("BENCH_MIN_INTERVAL_FAST", "2")
+    monkeypatch.setenv("BENCH_MIN_INTERVAL_STRONG", "7.5")
+    monkeypatch.setenv("BENCH_SLEEP_BETWEEN_KEYS", "1")
+    args = rb.parse_args([])
+    assert (args.min_interval_fast, args.min_interval_strong, args.sleep_between_keys) == (
+        2.0,
+        7.5,
+        1.0,
+    )
+    args = rb.parse_args(["--min-interval-fast", "9", "--sleep-between-keys", "0"])
+    assert args.min_interval_fast == 9.0 and args.sleep_between_keys == 0.0
+
+
+@pytest.mark.parametrize("value", ["abc", "-1", "nan"])
+def test_invalid_pacing_env_exits_2(monkeypatch, capsys, value):
+    monkeypatch.setenv("BENCH_MIN_INTERVAL_STRONG", value)
+    with pytest.raises(SystemExit) as info:
+        rb.parse_args([])
+    assert info.value.code == 2
+    assert "BENCH_MIN_INTERVAL_STRONG" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "-3"])
+def test_max_calls_must_be_positive(value):
+    with pytest.raises(SystemExit) as info:
+        rb.parse_args(["--max-calls", value])
+    assert info.value.code == 2
+
+
+def test_chunked_run_summary_and_progress_format(tmp_path):
+    logs = []
+    first = run(tmp_path, max_calls=5, log=logs.append)
+    assert first["stopped"] == "max_calls" and first["remaining"] > 0
+    assert first["done"] + first["remaining"] == first["keys_total"] == 324
+    assert first["run_now"] == first["keys_run"] and first["calls"] >= 5
+    assert "--max-calls 5" in first["next_command"]
+    assert logs and logs[0].startswith("[1/324]") and "eta~" in logs[0]
+    second = run(tmp_path)
+    assert second["stopped"] is None and second["remaining"] == 0
+    assert second["done"] == 324 and second["next_command"] is None
+    assert second["failed"] == {"retryable_pending": 0, "not_retryable": 0}
+
+
+def test_summary_splits_retryable_and_non_retryable_failures(tmp_path):
+    provider = FakeProvider(default=Response("dry-run", 1, 1))
+    provider.script.extend(
+        [ProviderError(429, "q"), ProviderError(400, "bad"), Response("x", 1, 1)]
+    )
+    stats = run_c(tmp_path, provider)
+    assert stats["failed"] == {"retryable_pending": 1, "not_retryable": 1}
+    assert stats["done"] == 4 and stats["remaining"] == 1
+    assert stats["done"] + stats["remaining"] == stats["keys_total"]
+
+
+def test_sleep_between_keys_uses_injected_sleep(tmp_path):
+    sleeps = []
+    rb.run_benchmark(
+        FIVE,
+        fake(),
+        tmp_path,
+        arms=["C"],
+        repeats=1,
+        sleep_between_keys=2.5,
+        config=NO_SLEEP,
+        models=MODELS,
+        sleep=sleeps.append,
+        log=lambda _m: None,
+    )
+    assert sleeps == [2.5] * 5
+
+
+def test_cli_prints_summary_and_max_calls_note(tmp_path, capsys):
+    argv = ["--dry-run", "--out", str(tmp_path), "--repeats", "1", "--max-calls", "10"]
+    assert rb.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "max-calls counts provider calls including retries" in out
+    assert "summary: done=" in out and "next: python benchmarks/run_benchmark.py" in out
+    assert rb.main(["--dry-run", "--out", str(tmp_path), "--repeats", "1"]) == 0
+    assert "remaining=0" in capsys.readouterr().out

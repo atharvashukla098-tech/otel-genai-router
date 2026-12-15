@@ -76,6 +76,24 @@ print(result.final.route, result.final.response.text)
 `examples/use_in_another_app.py` is a runnable version. It uses the fake provider unless you pass
 `--live` and `GEMINI_API_KEY` is set.
 
+## Rate limits and chunked runs
+
+The official rate-limits page (`https://ai.google.dev/gemini-api/docs/rate-limits`) redirects to a
+JavaScript-only AI Studio page that could not be read. The free-tier limits are therefore
+unverified. Third-party figures are about 5 requests per minute and 20 per day for the strong model
+and 15 per minute and 500 per day for the fast model. Check your own limits in AI Studio. The
+default pacing (4.5 s fast, 13 s strong between requests) is deliberately conservative.
+
+- Pacing: `--min-interval-fast`, `--min-interval-strong`, `--sleep-between-keys`, or the env vars
+  `BENCH_MIN_INTERVAL_FAST`, `BENCH_MIN_INTERVAL_STRONG`, `BENCH_SLEEP_BETWEEN_KEYS`. A CLI flag
+  beats the env var, which beats the built-in default. Negative or non-numeric env values exit with
+  code 2.
+- Daily chunks: `run_benchmark.py --max-calls 20`, then repeat on later days. `--max-calls` must be
+  positive, counts provider calls including retries, and is checked between keys, so one key can
+  overshoot it.
+- The run ends with a summary: `done`, `failed` (split into `retryable_pending` and
+  `not_retryable`), `remaining`, `run_now`, `calls`, why it stopped, and the next command.
+
 ## Router rule (v1, frozen before any run)
 
 1. `classification` or `extraction` goes to the fast model (`gemini-3.5-flash-lite`).

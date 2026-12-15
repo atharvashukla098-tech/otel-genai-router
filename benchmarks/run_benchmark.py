@@ -181,6 +181,38 @@ def build_rows(
     return rows
 
 
+def _key_space(prompts, arms, repeats):
+    return [
+        (p["id"], arm, repeat) for repeat in range(1, repeats + 1) for p in prompts for arm in arms
+    ]
+
+
+def summarize_state(space, current, stats, max_calls, out_dir) -> dict:
+    """Add the end-of-run summary fields (done/failed/remaining/next command) to ``stats``."""
+    done = retryable_pending = not_retryable = 0
+    for key in space:
+        s = current.get(key)
+        if s is None:
+            continue
+        if is_retryable_state(s):
+            retryable_pending += 1
+        else:
+            done += 1
+            if s["final_status"] == "error":
+                not_retryable += 1
+    stats["done"] = done
+    stats["failed"] = {"retryable_pending": retryable_pending, "not_retryable": not_retryable}
+    stats["remaining"] = len(space) - done
+    stats["run_now"] = stats["keys_run"]
+    command = "python benchmarks/run_benchmark.py"
+    if Path(out_dir).resolve() != DEFAULT_OUT.resolve():
+        command += f" --out {out_dir}"
+    if max_calls is not None:
+        command += f" --max-calls {max_calls}"
+    stats["next_command"] = command if stats["remaining"] else None
+    return stats
+
+
 def run_benchmark(
     prompts: list[dict],
     provider,
@@ -191,22 +223,25 @@ def run_benchmark(
     intervals: dict[str, float] | None = None,
     max_calls: int | None = None,
     stop_on_quota: int = 0,
+    sleep_between_keys: float = 0.0,
     config: RouterConfig | None = None,
     models: dict[str, str] | None = None,
     clock=time.monotonic,
     sleep=time.sleep,
     log=print,
 ) -> dict:
-    """Run all missing (prompt, arm, repeat) keys; return a small stats dict."""
+    """Run all missing (prompt, arm, repeat) keys; return a stats dict with an end summary."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_path = out_dir / "raw_runs.jsonl"
     state = load_key_state(raw_path)
-    done = {k for k, s in state.items() if not is_retryable_state(s)}
+    current = dict(state)
     paced = PacedRecordingProvider(provider, intervals, clock=clock, sleep=sleep)
     tracer = setup_tracing(out_dir / "traces.jsonl", console=False).get_tracer("otel_genai_router")
     run_id = uuid.uuid4().hex[:12]
-    total = repeats * len(prompts) * len(arms)
+    space = _key_space(prompts, arms, repeats)
+    in_space = set(space)
+    total = len(space)
     stats = {
         "keys_total": total,
         "keys_skipped": 0,
@@ -215,55 +250,88 @@ def run_benchmark(
         "calls": 0,
         "stopped": None,
     }
+    started = clock()
+    prompt_by_id = {p["id"]: p for p in prompts}
+
+    def finish(reason=None):
+        stats["stopped"] = reason
+        stats["calls"] = len(paced.calls)
+        return summarize_state(space, current, stats, max_calls, out_dir)
+
     consecutive_429 = 0
-    for repeat in range(1, repeats + 1):
-        for prompt in prompts:
-            for arm in arms:
-                key = (prompt["id"], arm, repeat)
-                if key in done:
-                    stats["keys_skipped"] += 1
-                    continue
-                if max_calls is not None and len(paced.calls) >= max_calls:
-                    stats["stopped"] = "max_calls"
-                    stats["calls"] = len(paced.calls)
-                    return stats
-                before = len(paced.calls)
-                result = run_router(
-                    paced,
-                    prompt["prompt"],
-                    prompt["task_type"],
-                    arm=arm,
-                    validator=graders.structural_validator(prompt),
-                    tracer=tracer,
-                    config=config,
-                    models=models,
-                )
-                run_attempt = state[key]["attempt"] + 1 if key in state else 1
-                if key in state:
-                    stats["keys_retried"] += 1
-                rows = build_rows(
-                    run_id, prompt, arm, repeat, result, paced.calls[before:], run_attempt
-                )
-                with raw_path.open("a", encoding="utf-8", newline="\n") as fh:
-                    fh.write("".join(json.dumps(r) + "\n" for r in rows))
-                    fh.flush()
-                done.add(key)
-                stats["keys_run"] += 1
-                final = result.final
-                log(
-                    f"[{len(done)}/{total}] repeat={repeat} {prompt['id']} arm={arm} "
-                    f"rows={len(rows)} status={'ok' if result.ok else 'error'}"
-                )
-                if final.error is not None and final.error.code == 429:
-                    consecutive_429 += 1
-                else:
-                    consecutive_429 = 0
-                if stop_on_quota and consecutive_429 >= stop_on_quota:
-                    stats["stopped"] = "daily_quota"
-                    stats["calls"] = len(paced.calls)
-                    return stats
-    stats["calls"] = len(paced.calls)
-    return stats
+    for key in space:
+        prompt_id, arm, repeat = key
+        prompt = prompt_by_id[prompt_id]
+        if key in current and not is_retryable_state(current[key]):
+            stats["keys_skipped"] += 1
+            continue
+        if max_calls is not None and len(paced.calls) >= max_calls:
+            return finish("max_calls")
+        before = len(paced.calls)
+        result = run_router(
+            paced,
+            prompt["prompt"],
+            prompt["task_type"],
+            arm=arm,
+            validator=graders.structural_validator(prompt),
+            tracer=tracer,
+            config=config,
+            models=models,
+        )
+        run_attempt = state[key]["attempt"] + 1 if key in state else 1
+        if key in state:
+            stats["keys_retried"] += 1
+        rows = build_rows(run_id, prompt, arm, repeat, result, paced.calls[before:], run_attempt)
+        with raw_path.open("a", encoding="utf-8", newline="\n") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in rows))
+            fh.flush()
+        final_row = rows[-1]
+        current[key] = {
+            "attempt": run_attempt,
+            "final_status": final_row["status"],
+            "final_error_code": final_row["error_code"],
+        }
+        stats["keys_run"] += 1
+        final = result.final
+        seen = sum(1 for k in current if k in in_space)
+        elapsed = clock() - started
+        eta = elapsed / stats["keys_run"] * max(total - seen, 0)
+        log(
+            f"[{seen}/{total}] repeat={repeat} {prompt['id']} arm={arm} "
+            f"rows={len(rows)} status={'ok' if result.ok else 'error'} "
+            f"elapsed={elapsed:.0f}s calls={len(paced.calls)} eta~{eta:.0f}s"
+        )
+        if final.error is not None and final.error.code == 429:
+            consecutive_429 += 1
+        else:
+            consecutive_429 = 0
+        if stop_on_quota and consecutive_429 >= stop_on_quota:
+            return finish("daily_quota")
+        if sleep_between_keys > 0:
+            sleep(sleep_between_keys)
+    return finish(None)
+
+
+def env_number(name: str, default: float) -> float:
+    """Read a non-negative number from the environment; exit 2 with a clear message if invalid."""
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = -1.0
+    if value < 0 or value != value:
+        print(f"{name} must be a non-negative number, got {raw!r}", file=sys.stderr)
+        raise SystemExit(2)
+    return value
+
+
+def positive_int(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
 
 
 def parse_args(argv=None):
@@ -271,9 +339,31 @@ def parse_args(argv=None):
     p.add_argument("--arms", default="A,B,C,D")
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--out", default=None, help="output dir (default artifacts/; dry-run: temp dir)")
-    p.add_argument("--min-interval-fast", type=float, default=4.5)
-    p.add_argument("--min-interval-strong", type=float, default=13.0)
-    p.add_argument("--max-calls", type=int, default=None, help="stop after N provider calls")
+    p.add_argument(
+        "--min-interval-fast",
+        type=float,
+        default=env_number("BENCH_MIN_INTERVAL_FAST", 4.5),
+        help="seconds between fast-model requests (env BENCH_MIN_INTERVAL_FAST, default 4.5)",
+    )
+    p.add_argument(
+        "--min-interval-strong",
+        type=float,
+        default=env_number("BENCH_MIN_INTERVAL_STRONG", 13.0),
+        help="seconds between strong-model requests (env BENCH_MIN_INTERVAL_STRONG, default 13)",
+    )
+    p.add_argument(
+        "--sleep-between-keys",
+        type=float,
+        default=env_number("BENCH_SLEEP_BETWEEN_KEYS", 0.0),
+        metavar="SECONDS",
+        help="extra pause after each key (env BENCH_SLEEP_BETWEEN_KEYS, default 0)",
+    )
+    p.add_argument(
+        "--max-calls",
+        type=positive_int,
+        default=None,
+        help="stop after N provider calls (counts retries; checked between keys)",
+    )
     p.add_argument(
         "--stop-on-daily-quota",
         type=int,
@@ -323,8 +413,20 @@ def main(argv=None) -> int:
         intervals=intervals,
         max_calls=args.max_calls,
         stop_on_quota=args.stop_on_daily_quota,
+        sleep_between_keys=0.0 if args.dry_run else args.sleep_between_keys,
         config=config,
     )
+    if args.max_calls is not None:
+        print("max-calls counts provider calls including retries and is checked between keys")
+    failed = stats["failed"]
+    print(
+        f"summary: done={stats['done']} remaining={stats['remaining']} "
+        f"run_now={stats['run_now']} calls={stats['calls']} stopped={stats['stopped']} "
+        f"failed_retryable_pending={failed['retryable_pending']} "
+        f"failed_not_retryable={failed['not_retryable']}"
+    )
+    if stats["next_command"]:
+        print(f"next: {stats['next_command']}")
     print(f"out={out} {json.dumps(stats)}")
     return 3 if stats["stopped"] == "daily_quota" else 0
 
