@@ -56,6 +56,26 @@ Useful `run_benchmark.py` flags: `--arms A,B,C`, `--repeats 3`, `--out DIR`,
 `(prompt_id, arm, repeat)` keys are skipped, and repeat is the outermost loop, so a partial run
 stays balanced across arms.
 
+## Using this from another project
+
+Install from a local checkout (`pip install -e <path to this repo>`), or from the repository once it
+is public (`pip install git+<repo url TODO>`). Then:
+
+```python
+from otel_genai_router.exporters import setup_tracing
+from otel_genai_router.providers.gemini import GeminiProvider  # needs the gemini extra
+from otel_genai_router.router import run_router
+from otel_genai_router.tracer import traced_call
+
+tracer = setup_tracing("traces.jsonl", console=False).get_tracer("my-app")
+provider = GeminiProvider()  # reads GEMINI_API_KEY
+result = run_router(provider, "Classify: ...", "classification", arm="B", tracer=tracer)
+print(result.final.route, result.final.response.text)
+```
+
+`examples/use_in_another_app.py` is a runnable version. It uses the fake provider unless you pass
+`--live` and `GEMINI_API_KEY` is set.
+
 ## Router rule (v1, frozen before any run)
 
 1. `classification` or `extraction` goes to the fast model (`gemini-3.5-flash-lite`).
