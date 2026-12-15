@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .agents/
-artifacts/
+artifacts/traces.jsonl
+artifacts/smoke*.json
 *.egg-info/
 dist/

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "otel-genai-router"
+version = "0.1.0"
+description = "Rule-based fast/strong model router with OpenTelemetry GenAI tracing for Gemini calls"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+    "opentelemetry-api>=1.30",
+    "opentelemetry-sdk>=1.30",
+]
+
+[project.optional-dependencies]
+gemini = ["google-genai>=3.9"]
+otlp = ["opentelemetry-exporter-otlp-proto-http"]
+bench = ["jsonschema", "matplotlib", "google-genai>=3.9"]
+dev = ["pytest", "ruff", "jsonschema", "matplotlib"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/otel_genai_router"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests", "benchmarks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "benchmarks"]
+pythonpath = ["benchmarks"]
