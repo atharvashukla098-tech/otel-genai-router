@@ -194,10 +194,26 @@ def collect_metadata(rows: list[dict], *, fixture: bool) -> dict:
     }
 
 
+def arm_settings(rows: list[dict]) -> dict[str, dict]:
+    """Per arm, the single thinking_level used (None when the arm never sets one)."""
+    levels: dict[str, set] = {}
+    for r in rows:
+        levels.setdefault(r["arm"], set()).add(r.get("thinking_level"))
+    settings = {}
+    for arm in sorted(levels):
+        if len(levels[arm]) > 1:
+            raise ValueError(
+                f"arm {arm} has mixed thinking_level values: {sorted(map(str, levels[arm]))}"
+            )
+        settings[arm] = {"thinking_level": next(iter(levels[arm]))}
+    return settings
+
+
 def summarize(rows: list[dict]) -> dict:
     flags = {bool(r.get("fixture")) for r in rows}
     if len(flags) > 1:
         raise ValueError("raw rows mix fixture and real rows; refusing to summarize")
+    settings = arm_settings(rows)
     keys = group_keys(rows)
     arms: dict[str, dict] = {}
     for arm in sorted({k[1] for k in keys}):
@@ -208,7 +224,9 @@ def summarize(rows: list[dict]) -> dict:
             for tt in sorted({g[0]["task_type"] for g in arm_keys.values()})
         }
         arms[arm] = entry
-    return {"metadata": collect_metadata(rows, fixture=flags == {True}), "arms": arms}
+    metadata = collect_metadata(rows, fixture=flags == {True})
+    metadata["arm_settings"] = settings
+    return {"metadata": metadata, "arms": arms}
 
 
 def _inside(path: Path, parent: Path) -> bool:

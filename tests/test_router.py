@@ -204,3 +204,33 @@ def test_retry_count_reaches_span():
 def test_models_from_env(monkeypatch):
     monkeypatch.setenv("ROUTER_FAST_MODEL", "f-x")
     assert router.models_from_env() == {"fast": "f-x", "strong": STRONG_MODEL}
+
+
+def test_arm_d_single_strong_call_with_low_thinking():
+    provider = FakeProvider(default=ok())
+    result = run(provider, "D", task="classification")
+    assert [(c["model"], c["thinking_level"]) for c in provider.calls] == [(STRONG_MODEL, "LOW")]
+    assert len(result.attempts) == 1 and result.final.thinking_level == "LOW"
+
+
+def test_arm_d_no_fallback_and_backoff_like_arm_a():
+    sleeps = []
+    provider = FakeProvider([ProviderError(429, "q")] * 5, default=ok())
+    result = run(provider, "D", sleeps=sleeps)
+    assert not result.ok and len(result.attempts) == 1
+    assert len(provider.calls) == 5 and all(c["model"] == STRONG_MODEL for c in provider.calls)
+    assert sleeps == [2.0, 4.0, 8.0, 16.0]
+
+
+def test_arm_d_no_escalation_on_bad_output():
+    provider = FakeProvider(default=ok(""))
+    result = run(provider, "D", validator=lambda _t: False)
+    assert len(result.attempts) == 1
+
+
+def test_arm_d_level_from_env(monkeypatch):
+    monkeypatch.setenv("ROUTER_ARM_D_THINKING_LEVEL", "HIGH")
+    provider = FakeProvider(default=ok())
+    run(provider, "D")
+    assert provider.calls[0]["thinking_level"] == "HIGH"
+    assert router.ARM_D_DEFINITION and router.ARMS == ("A", "B", "C", "D")

@@ -1,4 +1,5 @@
-"""Run the frozen prompt set through arms A (always strong), B (router rules) and C (always fast).
+"""Run the frozen prompt set through arms A (always strong), B (router rules), C (always fast)
+and D (always strong with thinking_level LOW; see ``router.ARM_D_DEFINITION``).
 
 Loop order is repeat -> prompt -> arm, so an interrupted run is still balanced. Every call is
 appended to ``<out>/raw_runs.jsonl`` (failures included) and the run is resumable on the key
@@ -43,6 +44,7 @@ ROW_FIELDS = (
     "model",
     "route",
     "tier",
+    "thinking_level",
     "input_tokens",
     "output_tokens",
     "reasoning_tokens",
@@ -123,6 +125,7 @@ def build_rows(run_id: str, prompt: dict, arm: str, repeat: int, result, call_lo
                 "model": att.model,
                 "route": att.route,
                 "tier": att.tier,
+                "thinking_level": att.thinking_level,
                 "input_tokens": resp.input_tokens if resp else None,
                 "output_tokens": resp.output_tokens if resp else None,
                 "reasoning_tokens": resp.reasoning_tokens if resp else None,
@@ -225,7 +228,7 @@ def run_benchmark(
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--arms", default="A,B,C")
+    p.add_argument("--arms", default="A,B,C,D")
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--out", default=None, help="output dir (default artifacts/; dry-run: temp dir)")
     p.add_argument("--min-interval-fast", type=float, default=4.5)

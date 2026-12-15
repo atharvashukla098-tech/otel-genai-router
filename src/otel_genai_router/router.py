@@ -33,7 +33,13 @@ from otel_genai_router.tracer import traced_call
 ROUTER_RULE_VERSION = "v1"
 LENGTH_OVERRIDE_CHARS = 6000
 FAST_TASKS = {"classification", "extraction"}
-ARMS = ("A", "B", "C")
+ARMS = ("A", "B", "C", "D")
+ARM_D_THINKING_LEVEL = "LOW"
+ARM_D_DEFINITION = (
+    "Arm D = always strong (retries only, no fallback, no escalation) with thinking_level set "
+    "to the lowest level documented as supported for gemini-3.8-flash (LOW; MINIMAL is "
+    "documented as rejected). Override with env ROUTER_ARM_D_THINKING_LEVEL."
+)
 
 
 def models_from_env() -> dict[str, str]:
@@ -41,6 +47,10 @@ def models_from_env() -> dict[str, str]:
         "fast": os.environ.get("ROUTER_FAST_MODEL", FAST_MODEL),
         "strong": os.environ.get("ROUTER_STRONG_MODEL", STRONG_MODEL),
     }
+
+
+def arm_d_thinking_level_from_env() -> str:
+    return os.environ.get("ROUTER_ARM_D_THINKING_LEVEL") or ARM_D_THINKING_LEVEL
 
 
 def choose_tier(task_type: str, prompt: str) -> str:
@@ -95,6 +105,7 @@ class Attempt:
     http_429: int
     fallback: bool = False
     fallback_reason: str | None = None
+    thinking_level: str | None = None
 
 
 @dataclass
@@ -121,13 +132,15 @@ def run_router(
     tracer=None,
     config: RouterConfig | None = None,
     models: dict[str, str] | None = None,
+    arm_d_thinking_level: str | None = None,
 ) -> RouterResult:
-    """Run one prompt under arm A (always strong), B (rules 1-5) or C (always fast)."""
+    """Run one prompt under arm A (always strong), B (rules 1-5), C (always fast) or D."""
     if arm not in ARMS:
         raise ValueError(f"unknown arm {arm!r}")
     config = config or RouterConfig()
     models = models or models_from_env()
     attempts: list[Attempt] = []
+    level = (arm_d_thinking_level or arm_d_thinking_level_from_env()) if arm == "D" else None
 
     def attempt(tier: str, route: str, fallback: bool = False, reason: str | None = None):
         stats: dict = {}
@@ -145,6 +158,7 @@ def run_router(
                 stats=stats,
                 fallback=fallback,
                 fallback_reason=reason,
+                thinking_level=level,
             )
         except ProviderError as exc:
             err = exc
@@ -158,11 +172,12 @@ def run_router(
             stats.get("http_429", 0),
             fallback,
             reason,
+            level,
         )
         attempts.append(item)
         return item
 
-    if arm == "A":
+    if arm in ("A", "D"):
         tier = "strong"
     elif arm == "C":
         tier = "fast"

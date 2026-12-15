@@ -109,3 +109,15 @@ def test_call_wrapper_and_stats_recorded(spans):
     a = exporter.get_finished_spans()[0].attributes
     assert a["router.retry_count"] == 2
     assert a["router.fallback"] is True and a["router.fallback_reason"] == "escalation"
+
+
+def test_thinking_level_attribute_only_when_set(spans):
+    exporter, tracer = spans
+    fake = FakeProvider([Response("x", 1, 1), Response("x", 1, 1)])
+    kw = {"route": "strong", "tier": "strong", "tracer": tracer}
+    traced_call(fake, STRONG_MODEL, "p", thinking_level="LOW", **kw)
+    traced_call(fake, STRONG_MODEL, "p", **kw)
+    with_level, without = exporter.get_finished_spans()
+    assert with_level.attributes["router.thinking_level"] == "LOW"
+    assert "router.thinking_level" not in without.attributes
+    assert [c["thinking_level"] for c in fake.calls] == ["LOW", None]

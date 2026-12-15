@@ -106,3 +106,28 @@ def test_cli_writes_summary_to_given_path_and_refuses_artifacts(tmp_path):
     refused = analyze.ARTIFACTS / "summary.json"
     assert analyze.main(["--raw", str(FIXTURE), "--out", str(refused)]) == 2
     assert not refused.exists()
+
+
+def _row(arm, level, repeat=1):
+    return {
+        "run_id": "r", "ts_utc": "2026-01-01T00:00:00+00:00", "prompt_id": "cls-01",
+        "task_type": "classification", "arm": arm, "repeat": repeat, "attempt_index": 0,
+        "model": "m", "route": "strong", "tier": "strong", "thinking_level": level,
+        "input_tokens": 1, "output_tokens": 1, "reasoning_tokens": 0, "latency_ms": 1.0,
+        "retries": 0, "fallback": False, "fallback_reason": None, "status": "ok",
+        "error_type": None, "error_code": None, "http_429_count": 0, "output_text": "x",
+        "grader_pass": True, "cost_usd_est_promo": 0.0, "cost_usd_est_standard": 0.0,
+    }  # fmt: skip
+
+
+def test_arm_settings_records_thinking_level_per_arm():
+    summary = analyze.summarize([_row("A", None), _row("D", "LOW"), _row("D", "LOW", 2)])
+    assert summary["metadata"]["arm_settings"] == {
+        "A": {"thinking_level": None},
+        "D": {"thinking_level": "LOW"},
+    }
+
+
+def test_arm_settings_rejects_mixed_levels_in_one_arm():
+    with pytest.raises(ValueError, match="mixed thinking_level"):
+        analyze.summarize([_row("D", "LOW"), _row("D", "HIGH", 2)])

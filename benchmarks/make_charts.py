@@ -22,8 +22,13 @@ DPI = 300
 FIGSIZE = (8, 5)
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = REPO_ROOT / "artifacts"
-ARM_LABELS = {"A": "A: always strong", "B": "B: router", "C": "C: always fast"}
-ARM_COLORS = {"A": "#1b6ca8", "B": "#2a9d5c", "C": "#d9822b"}
+ARM_LABELS = {
+    "A": "A: always strong",
+    "B": "B: router",
+    "C": "C: always fast",
+    "D": "D: always strong, low thinking",
+}
+ARM_COLORS = {"A": "#1b6ca8", "B": "#2a9d5c", "C": "#d9822b", "D": "#8e44ad"}
 COST_CAPTION = "Costs are estimated at published API list price (not billed amounts)."
 
 

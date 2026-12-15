@@ -49,14 +49,29 @@ class GeminiProvider:
         return self._client
 
     def generate(
-        self, model, prompt, *, temperature=0.0, max_output_tokens=4096, timeout_ms=120_000
+        self,
+        model,
+        prompt,
+        *,
+        temperature=0.0,
+        max_output_tokens=4096,
+        timeout_ms=120_000,
+        thinking_level=None,
     ) -> Response:
         from google.genai import errors, types
 
+        extra = {}
+        if thinking_level is not None:
+            name = str(thinking_level).upper()
+            if name not in types.ThinkingLevel.__members__:
+                raise ValueError(f"invalid thinking_level {thinking_level!r}")
+            level = types.ThinkingLevel[name]
+            extra["thinking_config"] = types.ThinkingConfig(thinking_level=level)
         config = types.GenerateContentConfig(
             temperature=temperature,
             max_output_tokens=max_output_tokens,
             http_options=types.HttpOptions(timeout=timeout_ms),
+            **extra,
         )
         client = self.client
         try:

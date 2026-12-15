@@ -64,3 +64,12 @@ def test_cli_reads_summary_and_writes_charts(summary, tmp_path):
     assert make_charts.main(["--summary", str(src), "--out", str(tmp_path / "c")]) == 0
     assert all((tmp_path / "c" / n).exists() for n in NAMES)
     assert make_charts.main(["--summary", str(src), "--out", str(make_charts.ARTIFACTS)]) == 2
+
+
+def test_four_arm_summary_draws_three_charts(tmp_path):
+    import test_analyze
+
+    rows = [test_analyze._row(a, "LOW" if a == "D" else None) for a in "ABCD"]
+    summary = analyze.summarize(rows)
+    paths = make_charts.make_charts(summary, tmp_path)
+    assert len(paths) == 3 and all(p.exists() for p in paths)

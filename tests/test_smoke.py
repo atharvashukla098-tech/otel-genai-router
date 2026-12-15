@@ -15,3 +15,16 @@ def test_no_key_exits_2_without_network_client():
     )
     assert proc.returncode == 2, proc.stderr
     assert "GEMINI_API_KEY is not set" in proc.stderr
+
+
+def test_thinking_check_reports_drop_or_error():
+    from otel_genai_router.smoke import thinking_check
+
+    default, low = {"reasoning_tokens": 74}, {"reasoning_tokens": 10}
+    assert thinking_check(default, low) == {
+        "default_thoughts": 74,
+        "low_thoughts": 10,
+        "dropped": True,
+    }
+    assert thinking_check(default, {"reasoning_tokens": 80})["dropped"] is False
+    assert thinking_check(default, None, "400 bad level") == {"error": "400 bad level"}

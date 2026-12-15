@@ -43,4 +43,5 @@ class Provider(Protocol):
         *,
         temperature: float = 0.0,
         max_output_tokens: int = 4096,
+        thinking_level: str | None = None,
     ) -> Response: ...

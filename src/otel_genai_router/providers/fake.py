@@ -16,8 +16,17 @@ class FakeProvider:
         self.default = default or Response(text="", input_tokens=0, output_tokens=0)
         self.calls: list[dict] = []
 
-    def generate(self, model, prompt, *, temperature=0.0, max_output_tokens=4096):
-        self.calls.append({"model": model, "prompt": prompt, "temperature": temperature})
+    def generate(
+        self, model, prompt, *, temperature=0.0, max_output_tokens=4096, thinking_level=None
+    ):
+        self.calls.append(
+            {
+                "model": model,
+                "prompt": prompt,
+                "temperature": temperature,
+                "thinking_level": thinking_level,
+            }
+        )
         item = self.script.popleft() if self.script else self.default
         if isinstance(item, BaseException):
             raise item

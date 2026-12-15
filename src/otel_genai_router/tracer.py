@@ -33,6 +33,7 @@ def traced_call(
     stats: dict | None = None,
     fallback: bool = False,
     fallback_reason: str | None = None,
+    thinking_level: str | None = None,
 ) -> Response:
     """Call ``provider.generate`` inside a span and return the response with cost and latency.
 
@@ -50,7 +51,11 @@ def traced_call(
     def attempt() -> Response:
         start = time.perf_counter()
         try:
-            return provider.generate(model, prompt, temperature=temperature)
+            if thinking_level is None:
+                return provider.generate(model, prompt, temperature=temperature)
+            return provider.generate(
+                model, prompt, temperature=temperature, thinking_level=thinking_level
+            )
         finally:
             timing["last_ms"] = (time.perf_counter() - start) * 1000
 
@@ -64,6 +69,8 @@ def traced_call(
         if arm is not None:
             span.set_attribute("router.arm", arm)
         span.set_attribute("router.fallback", fallback)
+        if thinking_level is not None:
+            span.set_attribute("router.thinking_level", thinking_level)
         if fallback_reason:
             span.set_attribute("router.fallback_reason", fallback_reason)
         total_start = time.perf_counter()
