@@ -92,3 +92,9 @@ def test_fake_provider_script_and_default():
     assert fake.generate("m", "p").text == "x"
     assert fake.generate("m", "p").text == ""
     assert len(fake.calls) == 3
+
+
+def test_transport_error_maps_to_retryable_provider_error():
+    with pytest.raises(ProviderError) as info:
+        GeminiProvider(stub_client(TimeoutError("read timed out"))).generate("m", "p")
+    assert info.value.code is None and info.value.retryable

@@ -104,7 +104,12 @@ checks). No model grades another model. Output format is strict: extra prose fai
 - Quota risk: the benchmark makes about 108 or more strong-model calls. An unverified free-tier limit
   of 20 requests per day would not allow that before the deadline. Enable billing on the key, or run
   `--repeats 1` first, or use `--max-calls` and resume on later days.
-- The smoke script sets no HTTP timeout. One development run completed both calls (the model IDs
+  A resumed run skips every key already in `raw_runs.jsonl`, including keys that ended in an error. To
+  retry those, remove their rows from `raw_runs.jsonl` before rerunning (keep a backup copy).
+- Known grader looseness: `rsn-08` accepts a numeric answer within 0.5, so a non-integer such as
+  463.9 would pass. `cls-02`, `cls-05` and `ext-04` (location) have mild answer ambiguity. The
+  prompt set is frozen with a pinned hash, so these are disclosed instead of changed.
+- The adapter sets a 120 s HTTP timeout per request, and any transport error is recorded as a retryable failed call. One development run completed both calls (the model IDs
   answered), but the strong model returned `candidates_token_count` as null with
   `thoughts_token_count` 94 for a one-word reply. Whether the visible answer tokens are missing from
   the count or folded into the thoughts count is unverified, so output-token and cost figures for

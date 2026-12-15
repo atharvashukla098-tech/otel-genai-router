@@ -48,18 +48,23 @@ class GeminiProvider:
             self._client = genai.Client(api_key=key)
         return self._client
 
-    def generate(self, model, prompt, *, temperature=0.0, max_output_tokens=4096) -> Response:
+    def generate(
+        self, model, prompt, *, temperature=0.0, max_output_tokens=4096, timeout_ms=120_000
+    ) -> Response:
         from google.genai import errors, types
 
         config = types.GenerateContentConfig(
-            temperature=temperature, max_output_tokens=max_output_tokens
+            temperature=temperature,
+            max_output_tokens=max_output_tokens,
+            http_options=types.HttpOptions(timeout=timeout_ms),
         )
+        client = self.client
         try:
-            resp = self.client.models.generate_content(model=model, contents=prompt, config=config)
+            resp = client.models.generate_content(model=model, contents=prompt, config=config)
         except errors.APIError as exc:
             raise ProviderError(getattr(exc, "code", None), str(exc)) from exc
-        except OSError as exc:  # network-level failure
-            raise ProviderError(None, str(exc)) from exc
+        except Exception as exc:  # timeouts, SSL and HTTP-client errors; recorded, not fatal
+            raise ProviderError(None, f"{type(exc).__name__}: {exc}") from exc
         in_tok, out_tok, reasoning, raw = map_usage(getattr(resp, "usage_metadata", None))
         finish = None
         candidates = getattr(resp, "candidates", None)
