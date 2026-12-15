@@ -1,8 +1,9 @@
 """Price table and cost estimator.
 
 All figures are USD per 1M tokens, estimated at published list price. None of the entries
-could be confirmed on an official Google page (see ``verified_official``). Confirm them at
-https://aistudio.google.com/docs/pricing before quoting any cost number.
+could be confirmed on an official Google page (see ``verified_official``). Every price is
+unverified until you confirm it in AI Studio, and ``verified_official`` stays ``False`` for all
+entries. Confirm them at https://aistudio.google.com/docs/pricing before quoting any cost number.
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 A small Python 3.12 package that sends Gemini calls through a rule-based fast/strong router and
 records each call as an OpenTelemetry GenAI span (written to `artifacts/traces.jsonl`, no Docker or
-collector). A benchmark compares three arms on a fixed, deterministically graded prompt set.
+collector). A benchmark compares four arms on a fixed, deterministically graded prompt set.
 
 MIT licensed. Status: code and offline tests are complete. No live benchmark has been run yet, so
 this repository contains no measured results.
@@ -44,17 +44,27 @@ has not been run from this machine.
 
 ```powershell
 $env:GEMINI_API_KEY = "<your key>"
-.\.venv\Scripts\python.exe -m otel_genai_router.smoke      # 1 call per model; prints raw usage fields
+.\.venv\Scripts\python.exe -m otel_genai_router.smoke      # 3 calls: fast, strong, strong at arm D level
 .\.venv\Scripts\python.exe benchmarks\run_benchmark.py     # writes artifacts/raw_runs.jsonl
 .\.venv\Scripts\python.exe benchmarks\analyze.py           # writes artifacts/summary.json
+.\.venv\Scripts\python.exe benchmarks\report.py            # writes artifacts/results_table.md
 .\.venv\Scripts\python.exe benchmarks\make_charts.py       # writes artifacts/charts/*.png (300 DPI)
 ```
 
-Useful `run_benchmark.py` flags: `--arms A,B,C`, `--repeats 3`, `--out DIR`,
-`--min-interval-fast SECONDS`, `--min-interval-strong SECONDS`, `--max-calls N`,
-`--stop-on-daily-quota N`, `--dry-run`. The run is resumable: finished
-`(prompt_id, arm, repeat)` keys are skipped, and repeat is the outermost loop, so a partial run
-stays balanced across arms.
+`report.py` only formats `summary.json` as markdown tables (per arm, and per arm and task type); it
+computes nothing itself.
+
+Useful `run_benchmark.py` flags: `--arms A,B,C,D`, `--repeats 3`, `--out DIR`,
+`--min-interval-fast SECONDS`, `--min-interval-strong SECONDS`, `--sleep-between-keys SECONDS`,
+`--max-calls N`, `--stop-on-daily-quota N`, `--dry-run`. The call-key space is
+27 prompts x 4 arms x 3 repeats = 324 keys `(prompt_id, arm, repeat)`. Repeat is the outermost
+loop, so a partial run stays balanced across arms.
+
+Resume: finished keys are skipped. A key whose latest attempt ended in a retryable error
+(transport error, 429 or 5xx) is re-run automatically and its rows are appended with `attempt` + 1;
+the older rows stay in `raw_runs.jsonl`, and `analyze.py` uses only the latest attempt of each key
+and reports how many keys were re-attempted. Graded failures (a wrong answer) and non-retryable 4xx
+errors (for example 400 or 401) are not re-run, because they would fail the same way.
 
 ## Using this from another project
 
@@ -113,6 +123,26 @@ Model IDs can be overridden with `ROUTER_FAST_MODEL` and `ROUTER_STRONG_MODEL`.
 - A: always strong (retries only).
 - B: router rules 1 to 5.
 - C: always fast (retries only, no escalation).
+- D: always strong (retries only, no fallback, no escalation) with `thinking_level` set to `LOW`.
+  A, B and C send no thinking setting, so they use the model default.
+
+Arm D was added before any benchmark run (no `artifacts/raw_runs.jsonl` existed), in commit
+`d84f6d8`. It is defined outside the frozen router-rule docstring; the rule text is unchanged.
+
+Why `LOW` and not `MINIMAL`: the installed `google.genai.types.ThinkingConfig` has the field
+`thinking_level` (alongside the older `thinking_budget`), and `types.ThinkingLevel` has the members
+`MINIMAL, LOW, MEDIUM, HIGH, XHIGH`. The Google Cloud page for Gemini 3.8 Flash
+(`docs.cloud.google.com/gemini/platform/models/gemini/3-8-flash`, read as a search snippet) says
+`MINIMAL` is not available for that model and returns a validation error, and that the supported
+values are `LOW`, `MEDIUM` (default) and `HIGH`. A third-party page says the same. The AI Studio
+thinking page could not be read (JavaScript only), so this is not confirmed against it. `LOW` is
+the lowest documented level. Override it with env `ROUTER_ARM_D_THINKING_LEVEL`.
+
+Smoke check of arm D (one run on 2026-12-16, 3 requests planned): the fast call succeeded. The
+strong model returned HTTP 503 `UNAVAILABLE` ("high demand") on the default-thinking call in two
+separate runs, so no strong call completed and the `LOW` versus default thoughts-token comparison
+was not observed. It is unverified whether `LOW` is accepted and whether it reduces thoughts tokens.
+Re-run `python -m otel_genai_router.smoke` and read `thinking_check` in `artifacts/smoke.json`.
 
 ## Prompt set and graders
 
@@ -124,8 +154,9 @@ checks). No model grades another model. Output format is strict: extra prose fai
 
 ## What is recorded
 
-- `artifacts/raw_runs.jsonl`: one row per provider call, including errors and 429 counts. Failed
-  calls are never dropped and count as failures in pass rate.
+- `artifacts/raw_runs.jsonl`: one row per provider call, including errors and 429 counts, with the
+  run `attempt` number and the `thinking_level` (null for arms A, B, C). Failed calls are never
+  dropped and count as failures in pass rate.
 - `artifacts/traces.jsonl`: one OpenTelemetry span per logical call. Prompt and response text are
   not put on spans.
 - `artifacts/summary.json`: pass rate with Wilson 95% intervals, latency P50/P95, token counts,
@@ -135,7 +166,8 @@ checks). No model grades another model. Output format is strict: extra prose fai
 
 - Costs are estimates computed from list prices in `src/otel_genai_router/pricing.py`, not billed
   amounts. The free tier bills 0.
-- Every price entry has `verified_official=False`. The official AI Studio pricing and rate-limit
+- Every price in `pricing.py` is unverified until you confirm it in AI Studio. Every price entry
+  has `verified_official=False`. The official AI Studio pricing and rate-limit
   pages could not be read when the code was written, so values come from a Google Cloud Vertex page
   and third-party trackers. TODO: confirm at https://aistudio.google.com/docs/pricing and
   https://aistudio.google.com/docs/rate-limits, then update `pricing.py` with the source and set the
@@ -152,11 +184,10 @@ checks). No model grades another model. Output format is strict: extra prose fai
   the confidence intervals are wide.
 - Span attribute names follow the OpenTelemetry GenAI semantic conventions (status: Development) as
   read on 2026-12-16. They may change.
-- Quota risk: the benchmark makes about 108 or more strong-model calls. An unverified free-tier limit
+- Quota risk: an unverified free-tier limit
   of 20 requests per day would not allow that before the deadline. Enable billing on the key, or run
-  `--repeats 1` first, or use `--max-calls` and resume on later days.
-  A resumed run skips every key already in `raw_runs.jsonl`, including keys that ended in an error. To
-  retry those, remove their rows from `raw_runs.jsonl` before rerunning (keep a backup copy).
+  `--repeats 1` first, or use `--max-calls` and resume on later days. With four arms the run needs
+  at least 189 strong-model keys (arm A 81, arm D 81, arm B reasoning 27) plus any escalations.
 - Known grader looseness: `rsn-08` accepts a numeric answer within 0.5, so a non-integer such as
   463.9 would pass. `cls-02`, `cls-05` and `ext-04` (location) have mild answer ambiguity. The
   prompt set is frozen with a pinned hash, so these are disclosed instead of changed.
@@ -165,6 +196,22 @@ checks). No model grades another model. Output format is strict: extra prose fai
   `thoughts_token_count` 94 for a one-word reply. Whether the visible answer tokens are missing from
   the count or folded into the thoughts count is unverified, so output-token and cost figures for
   the strong model may be understated. TODO: re-run smoke yourself and check.
+
+## Threats to validity
+
+- Small n: 27 prompts, 3 repeats per arm; repeats of one prompt are not independent samples.
+- Free-tier latency includes queueing and server load; pacing waits and backoff sleeps are excluded
+  from measured latency.
+- Thinking settings differ: arms A, B and C use the model default level, arm D uses `LOW`, and the
+  fast model's default is unchanged.
+- Promotional pricing for the strong model ends 2026-12-31. Both price points are reported; promo
+  costs apply only to calls made before that date.
+- Grader looseness for `rsn-08`, `cls-02`, `cls-05` and `ext-04` is disclosed above, and the output
+  format is strict for every arm.
+- One provider and 27 domain-neutral prompts.
+- `temperature=0` may not make these models deterministic.
+- Token accounting (`candidates + thoughts`) is unverified.
+- A resumed run can span several days, and the model may change between them.
 
 ## Results and charts
 
@@ -176,7 +223,10 @@ TODO: add after a real run. Generated charts will be `artifacts/charts/cost_vs_p
 
 ```
 src/otel_genai_router/   pricing, tracer, router, exporters, smoke, providers/
-benchmarks/              prompts.jsonl, graders.py, run_benchmark.py, analyze.py, make_charts.py
+benchmarks/              prompts.jsonl, graders.py, run_benchmark.py, analyze.py, report.py,
+                         make_charts.py
+examples/                use_in_another_app.py
+scripts/                 make_constraints.py
 tests/                   offline tests (fake provider, in-memory exporter)
 docs/poster_notes.md     bullet notes with TODO placeholders
 ```
