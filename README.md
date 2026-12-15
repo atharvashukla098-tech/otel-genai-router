@@ -1,3 +1,126 @@
 # otel-genai-router
 
-Rule-based fast/strong router for Gemini calls with OpenTelemetry GenAI spans. Work in progress.
+A small Python 3.12 package that sends Gemini calls through a rule-based fast/strong router and
+records each call as an OpenTelemetry GenAI span (written to `artifacts/traces.jsonl`, no Docker or
+collector). A benchmark compares three arms on a fixed, deterministically graded prompt set.
+
+MIT licensed. Status: code and offline tests are complete. No live benchmark has been run yet, so
+this repository contains no measured results.
+
+## Install
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,bench]"
+```
+
+On Linux/macOS use `.venv/bin/python`. The `gemini` extra installs `google-genai`; `otlp` adds an
+optional OTLP exporter.
+
+## Run offline (no API key, no network)
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+.\.venv\Scripts\python.exe -m otel_genai_router.smoke          # no key: prints a message, exit code 2
+.\.venv\Scripts\python.exe benchmarks\run_benchmark.py --dry-run   # fake provider, temp output dir
+```
+
+## Run live (needs `GEMINI_API_KEY` in the environment)
+
+```powershell
+$env:GEMINI_API_KEY = "<your key>"
+.\.venv\Scripts\python.exe -m otel_genai_router.smoke      # 1 call per model; prints raw usage fields
+.\.venv\Scripts\python.exe benchmarks\run_benchmark.py     # writes artifacts/raw_runs.jsonl
+.\.venv\Scripts\python.exe benchmarks\analyze.py           # writes artifacts/summary.json
+.\.venv\Scripts\python.exe benchmarks\make_charts.py       # writes artifacts/charts/*.png (300 DPI)
+```
+
+Useful `run_benchmark.py` flags: `--arms A,B,C`, `--repeats 3`, `--out DIR`,
+`--min-interval-fast SECONDS`, `--min-interval-strong SECONDS`, `--max-calls N`,
+`--stop-on-daily-quota N`, `--dry-run`. The run is resumable: finished
+`(prompt_id, arm, repeat)` keys are skipped, and repeat is the outermost loop, so a partial run
+stays balanced across arms.
+
+## Router rule (v1, frozen before any run)
+
+1. `classification` or `extraction` goes to the fast model (`gemini-3.5-flash-lite`).
+2. `reasoning` goes to the strong model (`gemini-3.8-flash`).
+3. A prompt longer than 6000 characters goes to the strong model regardless of type. No prompt in
+   the set is that long; only unit tests exercise this rule.
+4. If the fast output fails a cheap structural check (empty; not parseable JSON or fails the
+   prompt's schema; not exactly one allowed label), the strong model is asked once. The router
+   never sees the answer key.
+5. On 429 or 5xx, retry the same model up to 4 times with exponential backoff (2, 4, 8, 16 s, about
+   20% jitter, capped at 60 s). Arm B then falls back once to the other tier.
+
+Model IDs can be overridden with `ROUTER_FAST_MODEL` and `ROUTER_STRONG_MODEL`.
+
+## Arms
+
+- A: always strong (retries only).
+- B: router rules 1 to 5.
+- C: always fast (retries only, no escalation).
+
+## Prompt set and graders
+
+`benchmarks/prompts.jsonl` holds 27 fixed prompts (9 classification, 9 extraction, 9 reasoning),
+frozen in commit `6e14c7a` before any benchmark run. `tests/test_prompts_frozen.py` pins its SHA-256,
+so editing the prompts or the router rule fails a test. Graders in `benchmarks/graders.py` are
+deterministic Python (exact label, JSON fields with schema validation, numeric and structural
+checks). No model grades another model. Output format is strict: extra prose fails, for every arm.
+
+## What is recorded
+
+- `artifacts/raw_runs.jsonl`: one row per provider call, including errors and 429 counts. Failed
+  calls are never dropped and count as failures in pass rate.
+- `artifacts/traces.jsonl`: one OpenTelemetry span per logical call. Prompt and response text are
+  not put on spans.
+- `artifacts/summary.json`: pass rate with Wilson 95% intervals, latency P50/P95, token counts,
+  estimated cost, library versions, model IDs, git commit, and the prompt file hash.
+
+## Honesty notes
+
+- Costs are estimates computed from list prices in `src/otel_genai_router/pricing.py`, not billed
+  amounts. The free tier bills 0.
+- Every price entry has `verified_official=False`. The official AI Studio pricing and rate-limit
+  pages could not be read when the code was written, so values come from a Google Cloud Vertex page
+  and third-party trackers. TODO: confirm at https://aistudio.google.com/docs/pricing and
+  https://aistudio.google.com/docs/rate-limits, then update `pricing.py` with the source and set the
+  flag.
+- The strong model has a promotional price through 2026-12-31 and a higher standard price from
+  2027-01-01 (per the Vertex page). Both estimates are reported.
+- Thinking tokens are counted as output tokens (`candidates + thoughts`). This is unverified; the
+  smoke script prints the raw usage fields so you can check.
+- SDK call: the adapter uses `client.models.generate_content` with `temperature=0` and
+  `max_output_tokens=4096`. `client.interactions.create` exists in the installed `google-genai`
+  3.9.0, but its request body is untyped, so it was not used. The choice is isolated in
+  `providers/gemini.py`. Which call Google recommends today is unverified.
+- Sample size is small: 27 prompts, 3 repeats per arm. Repeats are not independent samples, and
+  the confidence intervals are wide.
+- Span attribute names follow the OpenTelemetry GenAI semantic conventions (status: Development) as
+  read on 2026-12-16. They may change.
+- Quota risk: the benchmark makes about 108 or more strong-model calls. An unverified free-tier limit
+  of 20 requests per day would not allow that before the deadline. Enable billing on the key, or run
+  `--repeats 1` first, or use `--max-calls` and resume on later days.
+- The smoke script sets no HTTP timeout. One development run completed both calls (the model IDs
+  answered), but the strong model returned `candidates_token_count` as null with
+  `thoughts_token_count` 94 for a one-word reply. Whether the visible answer tokens are missing from
+  the count or folded into the thoughts count is unverified, so output-token and cost figures for
+  the strong model may be understated. TODO: re-run smoke yourself and check.
+
+## Results and charts
+
+TODO: add after a real run. Generated charts will be `artifacts/charts/cost_vs_passrate.png`,
+`latency_p50_p95.png`, and `routing_split.png`. Charts built from `tests/fixtures/` carry a
+"SYNTHETIC FIXTURE" watermark and are refused in `artifacts/`.
+
+## Layout
+
+```
+src/otel_genai_router/   pricing, tracer, router, exporters, smoke, providers/
+benchmarks/              prompts.jsonl, graders.py, run_benchmark.py, analyze.py, make_charts.py
+tests/                   offline tests (fake provider, in-memory exporter)
+docs/poster_notes.md     bullet notes with TODO placeholders
+```
