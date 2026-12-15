@@ -5,8 +5,8 @@ Loop order is repeat -> prompt -> arm, so an interrupted run is still balanced. 
 appended to ``<out>/raw_runs.jsonl`` (failures included) and the run is resumable on the key
 ``(prompt_id, arm, repeat)``. On resume, keys whose latest attempt ended in a retryable error
 (transport, 429, 5xx) are re-run and appended with ``attempt`` + 1; older rows are kept. Graded
-failures and non-retryable 4xx errors are not re-run. ``--dry-run`` uses the offline fake provider and never touches the
-network or the default ``artifacts/`` directory.
+failures and non-retryable 4xx errors are not re-run. ``--dry-run`` uses the offline fake
+provider and never touches the network or the default ``artifacts/`` directory.
 
     python benchmarks/run_benchmark.py --dry-run --out <temp dir>
     python benchmarks/run_benchmark.py              # live; needs GEMINI_API_KEY
