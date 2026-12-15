@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import math
 import platform
@@ -185,12 +186,24 @@ def _git(*args: str) -> str | None:
         return None
 
 
+def _constraints_sha256() -> str | None:
+    path = REPO_ROOT / "constraints.txt"
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
 def collect_metadata(rows: list[dict], *, fixture: bool) -> dict:
     status = _git("status", "--porcelain")
     stamps = sorted(r["ts_utc"] for r in rows)
     return {
         "fixture": fixture,
         "python": platform.python_version(),
+        "platform": platform.platform(),
+        "otel_genai_router_version": _version("otel-genai-router"),
+        "environment_packages": {
+            name: _version(name)
+            for name in ("opentelemetry-semantic-conventions", "pytest", "ruff")
+        },
+        "constraints_sha256": _constraints_sha256(),
         "packages": {
             name: _version(name)
             for name in (

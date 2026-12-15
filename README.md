@@ -17,6 +17,19 @@ python -m venv .venv
 On Linux/macOS use `.venv/bin/python`. The `gemini` extra installs `google-genai`; `otlp` adds an
 optional OTLP exporter.
 
+### Reproducible install
+
+`constraints.txt` pins the exact versions installed in the development environment (Python 3.12):
+
+```powershell
+python -m pip install -c constraints.txt -e ".[dev,bench]"
+```
+
+Regenerate it from a working environment with `python scripts\make_constraints.py`. Windows-only
+pins (for example `colorama`) are harmless on Linux. `summary.json` records the SHA-256 of
+`constraints.txt` as `metadata.constraints_sha256`. The CI workflow uses the same install line; it
+has not been run from this machine.
+
 ## Run offline (no API key, no network)
 
 ```powershell

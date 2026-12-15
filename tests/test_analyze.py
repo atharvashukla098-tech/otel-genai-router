@@ -155,3 +155,22 @@ def test_latest_attempt_supersedes_older_error_rows():
 def test_fixture_rows_without_attempt_report_no_reattempts(summary):
     assert summary["metadata"]["reattempts"]["keys"] == 0
     assert all(a["counts"]["reattempted_keys"] == 0 for a in summary["arms"].values())
+
+
+def test_environment_metadata_keys(summary):
+    meta = summary["metadata"]
+    assert meta["platform"]
+    assert meta["otel_genai_router_version"]
+    assert set(meta["environment_packages"]) == {
+        "opentelemetry-semantic-conventions",
+        "pytest",
+        "ruff",
+    }
+    expected = analyze.REPO_ROOT / "constraints.txt"
+    if expected.exists():
+        import hashlib
+
+        assert meta["constraints_sha256"] == hashlib.sha256(expected.read_bytes()).hexdigest()
+    else:
+        assert meta["constraints_sha256"] is None
+    assert "google-genai" in meta["packages"]  # existing keys unchanged
