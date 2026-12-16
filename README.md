@@ -105,6 +105,42 @@ fast, 13 s strong between requests) is deliberately conservative.
 - The run ends with a summary: `done`, `failed` (split into `retryable_pending` and
   `not_retryable`), `remaining`, `run_now`, `calls`, why it stopped, and the next command.
 
+## Running on the free tier
+
+Measured on 2026-12-17 00:30 IST with the free Gemini API key:
+
+- `gemini-3.6-flash` (strong model of this study) returns HTTP 429 with quotaId
+  `GenerateRequestsPerDayPerProjectPerModel-FreeTier`, quotaValue `20`: 20 requests per day per
+  model. The retry delay it reported was about 46787 s.
+- The daily quota resets at midnight Pacific, which is 13:30 IST.
+- `gemini-3.5-flash-lite` (fast model) still answered.
+- `gemini-3.8-flash` returned 503/504 (overloaded), so it is not used.
+
+Decisions:
+
+- The study uses `--repeats 1` (108 keys: 27 prompts x 4 arms) with strong model
+  `gemini-3.6-flash` (`--strong-model gemini-3.6-flash`, or env `ROUTER_STRONG_MODEL`). Strong calls
+  still needed are 48 (arm A, arm D, and the reasoning prompts of arm B), so several days of quota.
+  This is a threat to validity: with one repeat there is no repeat variance estimate (temperature 0).
+- A per-day 429 (`PerDay` in the error) raises `DailyQuotaExhausted`. It is not retried and arm B
+  does not fall back to the other tier, because a fallback would silently replace strong-model
+  answers with fast-model answers. The runner writes no row for that key (it stays pending), prints
+  `daily free quota exhausted for <model>; N keys done, M pending; rerun after the reset`, and
+  exits with code 3. Per-minute 429s keep the backoff behavior.
+- `analyze.py` refuses to summarize rows that contain more than one strong model.
+  The effective ids are in every row (`model`) and in `summary.json` (`metadata.models_by_tier`).
+
+Daily sequence (after 13:30 IST):
+
+```powershell
+.\.venv\Scripts\python.exe benchmarks\run_benchmark.py --status --repeats 1 --arms A,B,C,D --strong-model gemini-3.6-flash
+.\.venv\Scripts\python.exe benchmarks\run_benchmark.py --repeats 1 --arms A,B,C,D --strong-model gemini-3.6-flash   # stops by itself at the quota (exit 3)
+```
+
+When `--status` shows nothing left to run, run `analyze.py`, `make_charts.py` and `report.py`.
+`--status` reads `raw_runs.jsonl` only (no network) and prints done / error / pending keys per arm
+and the number of strong-model calls still needed. Arm B validation escalations are not predictable
+and not counted.
 ## Router rule (v1, frozen before any run)
 
 1. `classification` or `extraction` goes to the fast model (`gemini-3.5-flash-lite`).
@@ -212,6 +248,8 @@ checks). No model grades another model. Output format is strict: extra prose fai
 - `temperature=0` may not make these models deterministic.
 - Token accounting (`candidates + thoughts`) is unverified.
 - A resumed run can span several days, and the model may change between them.
+- Free-tier daily quota forces one repeat per key (--repeats 1), so there is no repeat variance.
+  The strong model is fixed to gemini-3.6-flash for every strong row.
 
 ## Results and charts
 

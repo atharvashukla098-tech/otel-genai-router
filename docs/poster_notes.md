@@ -34,6 +34,13 @@ Facts that are true from the code today. Every measured number is a TODO to fill
 - Error and 429 counts: TODO
 - Charts: TODO (`artifacts/charts/`)
 
+## Free-tier run (facts)
+- Measured 2026-12-17 00:30 IST: gemini-3.6-flash free quota is 20 requests/day/model (quotaId GenerateRequestsPerDayPerProjectPerModel-FreeTier); reset 13:30 IST.
+- Study uses --repeats 1 (108 keys) and strong model gemini-3.6-flash; gemini-3.8-flash returned 503/504 and is not used.
+- Partial run rows (61, commits 2a0d0d8..04fbb53) are kept and resumed; same code behavior, commit 04fbb53 only added a price entry.
+- Per-day 429 is not retried, no arm B fallback, no row written, exit code 3.
+- No repeat variance (one repeat, temperature 0).
+
 ## Limits to state
 - Small n; wide intervals; repeats not independent.
 - Costs are estimates; price sources and verification status: verified against https://aistudio.google.com/docs/pricing.md on 2026-12-16 (`verified_official=True`).
