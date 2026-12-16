@@ -7,6 +7,9 @@ appended to ``<out>/raw_runs.jsonl`` (failures included) and the run is resumabl
 (transport, 429, 5xx) are re-run and appended with ``attempt`` + 1; older rows are kept. Graded
 failures and non-retryable 4xx errors are not re-run. ``--dry-run`` uses the offline fake
 provider and never touches the network or the default ``artifacts/`` directory.
+A per-day quota 429 (``DailyQuotaExhausted``) is not retried and has no fallback. The key gets no
+row (it stays pending), the run flushes, prints how many keys are done and pending, and exits 3.
+``--status`` prints done/error/pending per arm and the strong-model calls still needed (no network).
 
     python benchmarks/run_benchmark.py --dry-run --out <temp dir>
     python benchmarks/run_benchmark.py              # live; needs GEMINI_API_KEY
@@ -26,9 +29,9 @@ from pathlib import Path
 
 import graders
 from otel_genai_router.exporters import setup_tracing
-from otel_genai_router.providers.base import Response
+from otel_genai_router.providers.base import DailyQuotaExhausted, Response
 from otel_genai_router.providers.fake import FakeProvider
-from otel_genai_router.router import ARMS, RouterConfig, models_from_env, run_router
+from otel_genai_router.router import ARMS, RouterConfig, choose_tier, models_from_env, run_router
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO_ROOT / "artifacts"
@@ -268,16 +271,28 @@ def run_benchmark(
         if max_calls is not None and len(paced.calls) >= max_calls:
             return finish("max_calls")
         before = len(paced.calls)
-        result = run_router(
-            paced,
-            prompt["prompt"],
-            prompt["task_type"],
-            arm=arm,
-            validator=graders.structural_validator(prompt),
-            tracer=tracer,
-            config=config,
-            models=models,
-        )
+        try:
+            result = run_router(
+                paced,
+                prompt["prompt"],
+                prompt["task_type"],
+                arm=arm,
+                validator=graders.structural_validator(prompt),
+                tracer=tracer,
+                config=config,
+                models=models,
+            )
+        except DailyQuotaExhausted as exc:
+            # No row for this key: it stays pending for the next day.
+            stats["quota_model"] = exc.model
+            stats["quota_retry_delay"] = exc.retry_delay
+            finish("daily_quota_exhausted")
+            stats["message"] = (
+                f"daily free quota exhausted for {exc.model}; {stats['done']} keys done, "
+                f"{stats['remaining']} pending; rerun after the reset"
+            )
+            log(stats["message"])
+            return stats
         run_attempt = state[key]["attempt"] + 1 if key in state else 1
         if key in state:
             stats["keys_retried"] += 1
@@ -334,6 +349,42 @@ def positive_int(text: str) -> int:
     return value
 
 
+def status_report(prompts, raw_path, arms, repeats, models) -> str:
+    """Per arm: done (latest attempt ok), error (latest attempt failed) and pending (no row).
+    Keys that will run next are the pending ones plus errors with a retryable code. Strong calls
+    still needed: arm A and D keys to run, plus arm B keys whose rule-1/2/3 tier is strong
+    (validation escalations and fallbacks are not predictable and not counted)."""
+    state = load_key_state(raw_path)
+    lines = [f"models: fast={models['fast']} strong={models['strong']} repeats={repeats}"]
+    strong_needed = 0
+    for arm in arms:
+        done = error = pending = to_run = strong = 0
+        for key in _key_space(prompts, [arm], repeats):
+            s = state.get(key)
+            if s is None:
+                pending += 1
+            elif s["final_status"] == "ok":
+                done += 1
+                continue
+            else:
+                error += 1
+                if not is_retryable_state(s):
+                    continue
+            to_run += 1
+            prompt = next(p for p in prompts if p["id"] == key[0])
+            if arm in ("A", "D") or (
+                arm == "B" and choose_tier(prompt["task_type"], prompt["prompt"]) == "strong"
+            ):
+                strong += 1
+        strong_needed += strong
+        lines.append(
+            f"arm {arm}: done={done} error={error} pending={pending} "
+            f"to_run={to_run} strong_calls_needed={strong}"
+        )
+    lines.append(f"strong-model calls still needed ({models['strong']}): {strong_needed}")
+    return "\n".join(lines)
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--arms", default="A,B,C,D")
@@ -371,6 +422,15 @@ def parse_args(argv=None):
         metavar="N",
         help="abort after N consecutive keys that end in 429 after full backoff (0 disables)",
     )
+    p.add_argument(
+        "--strong-model", default=None, help="strong model id (beats ROUTER_STRONG_MODEL)"
+    )
+    p.add_argument("--fast-model", default=None, help="fast model id (beats ROUTER_FAST_MODEL)")
+    p.add_argument(
+        "--status",
+        action="store_true",
+        help="print done/error/pending per arm from raw_runs.jsonl and exit (no network)",
+    )
     p.add_argument("--dry-run", action="store_true", help="fake provider, no network")
     p.add_argument("--prompts", default=str(graders.PROMPTS_PATH))
     return p.parse_args(argv)
@@ -382,6 +442,16 @@ def main(argv=None) -> int:
     if not arms or any(a not in ARMS for a in arms):
         print(f"--arms must be a comma list of {ARMS}", file=sys.stderr)
         return 2
+    names = models_from_env()
+    if args.fast_model:
+        names["fast"] = args.fast_model
+    if args.strong_model:
+        names["strong"] = args.strong_model
+    if args.status:
+        out = Path(args.out) if args.out else DEFAULT_OUT
+        prompts = graders.load_prompts(Path(args.prompts))
+        print(status_report(prompts, out / "raw_runs.jsonl", arms, args.repeats, names))
+        return 0
     if args.dry_run:
         out = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="otel_dry_"))
         if out.resolve() == DEFAULT_OUT.resolve():
@@ -398,7 +468,6 @@ def main(argv=None) -> int:
 
         out = Path(args.out) if args.out else DEFAULT_OUT
         provider = GeminiProvider()
-        names = models_from_env()
         intervals = {
             names["fast"]: args.min_interval_fast,
             names["strong"]: args.min_interval_strong,
@@ -415,7 +484,10 @@ def main(argv=None) -> int:
         stop_on_quota=args.stop_on_daily_quota,
         sleep_between_keys=0.0 if args.dry_run else args.sleep_between_keys,
         config=config,
+        models=names,
     )
+    if stats.get("message"):
+        print(stats["message"])
     if args.max_calls is not None:
         print("max-calls counts provider calls including retries and is checked between keys")
     failed = stats["failed"]
@@ -428,7 +500,7 @@ def main(argv=None) -> int:
     if stats["next_command"]:
         print(f"next: {stats['next_command']}")
     print(f"out={out} {json.dumps(stats)}")
-    return 3 if stats["stopped"] == "daily_quota" else 0
+    return 3 if stats["stopped"] in ("daily_quota", "daily_quota_exhausted") else 0
 
 
 if __name__ == "__main__":

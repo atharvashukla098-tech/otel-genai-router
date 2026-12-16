@@ -6,7 +6,7 @@ import pytest
 import graders
 import run_benchmark as rb
 from otel_genai_router.pricing import FAST_MODEL, STRONG_MODEL
-from otel_genai_router.providers.base import ProviderError, Response
+from otel_genai_router.providers.base import DailyQuotaExhausted, ProviderError, Response
 from otel_genai_router.providers.fake import FakeProvider
 from otel_genai_router.router import RouterConfig
 
@@ -387,3 +387,85 @@ def test_cli_prints_summary_and_max_calls_note(tmp_path, capsys):
     assert "summary: done=" in out and "next: python benchmarks/run_benchmark.py" in out
     assert rb.main(["--dry-run", "--out", str(tmp_path), "--repeats", "1"]) == 0
     assert "remaining=0" in capsys.readouterr().out
+
+
+def quota_provider(ok_calls):
+    provider = fake()
+    provider.script.extend([provider.default] * ok_calls)
+    provider.script.append(DailyQuotaExhausted(429, "PerDay", model=STRONG_MODEL, retry_delay="9s"))
+    return provider
+
+
+def test_daily_quota_writes_no_row_keeps_key_pending_and_resume_continues(tmp_path):
+    logs = []
+    provider = quota_provider(3)
+    stats = run(tmp_path, provider, arms=["A"], repeats=1, log=logs.append)
+    assert stats["stopped"] == "daily_quota_exhausted" and stats["keys_run"] == 3
+    assert len(provider.calls) == 4  # the 4th call hit the quota and was not retried
+    assert stats["done"] == 3 and stats["remaining"] == 24
+    assert len(read_rows(tmp_path)) == 3
+    assert f"daily free quota exhausted for {STRONG_MODEL}; 3 keys done, 24 pending" in logs[-1]
+    again = run(tmp_path, fake(), arms=["A"], repeats=1)
+    assert again["keys_skipped"] == 3 and again["keys_run"] == 24 and again["stopped"] is None
+    assert len(read_rows(tmp_path)) == 27
+
+
+def test_daily_quota_in_arm_b_leaves_no_fast_substitute_row(tmp_path):
+    reasoning = [p for p in PROMPTS if p["task_type"] == "reasoning"][:1]
+    provider = FakeProvider([DailyQuotaExhausted(429, "PerDay", model=STRONG_MODEL)])
+    stats = rb.run_benchmark(
+        reasoning, provider, tmp_path, arms=["B"], repeats=1, config=NO_SLEEP,
+        models=MODELS, log=lambda _m: None,
+    )  # fmt: skip
+    assert stats["stopped"] == "daily_quota_exhausted" and stats["remaining"] == 1
+    assert [c["model"] for c in provider.calls] == [STRONG_MODEL]
+    assert not (tmp_path / "raw_runs.jsonl").exists() or read_rows(tmp_path) == []
+
+
+def test_cli_exits_3_with_message_on_daily_quota(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(rb, "FakeProvider", lambda default=None: quota_provider(2))
+    argv = ["--dry-run", "--out", str(tmp_path), "--repeats", "1", "--arms", "A"]
+    assert rb.main(argv) == 3
+    assert "daily free quota exhausted for" in capsys.readouterr().out
+    assert len(read_rows(tmp_path)) == 2
+
+
+def seed_state(out):
+    """Arm A: 2 ok keys and 1 retryable 429 key; everything else pending."""
+    rows = []
+    for pid, status, code in [
+        (PROMPTS[0]["id"], "ok", None),
+        (PROMPTS[1]["id"], "ok", None),
+        (PROMPTS[2]["id"], "error", 429),
+    ]:
+        rows.append({"prompt_id": pid, "arm": "A", "repeat": 1, "attempt": 1,
+                     "attempt_index": 0, "status": status, "error_code": code})  # fmt: skip
+    out.mkdir(exist_ok=True)
+    (out / "raw_runs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_status_counts_per_arm_and_strong_calls_without_network(tmp_path):
+    seed_state(tmp_path)
+    models = {"fast": FAST_MODEL, "strong": "gemini-3.6-flash"}
+    text = rb.status_report(PROMPTS, tmp_path / "raw_runs.jsonl", ["A", "B", "D"], 1, models)
+    assert "arm A: done=2 error=1 pending=24 to_run=25 strong_calls_needed=25" in text
+    assert "arm B: done=0 error=0 pending=27 to_run=27 strong_calls_needed=9" in text
+    assert "arm D: done=0 error=0 pending=27 to_run=27 strong_calls_needed=27" in text
+    assert "strong-model calls still needed (gemini-3.6-flash): 61" in text
+
+
+def test_cli_status_needs_no_key_and_honours_strong_model(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    seed_state(tmp_path)
+    argv = ["--status", "--out", str(tmp_path), "--repeats", "1", "--strong-model", "m-strong"]
+    assert rb.main(argv) == 0
+    out = capsys.readouterr().out
+    assert "strong=m-strong" in out and "arm A: done=2 error=1" in out
+
+
+def test_strong_and_fast_model_flags_override_env_and_reach_rows(monkeypatch, tmp_path):
+    monkeypatch.setenv("ROUTER_STRONG_MODEL", "gemini-3.8-flash")
+    argv = ["--dry-run", "--out", str(tmp_path), "--repeats", "1", "--arms", "A,C"]
+    assert rb.main([*argv, "--strong-model", "gemini-3.6-flash"]) == 0
+    models = {(r["tier"], r["model"]) for r in read_rows(tmp_path)}
+    assert models == {("strong", "gemini-3.6-flash"), ("fast", FAST_MODEL)}

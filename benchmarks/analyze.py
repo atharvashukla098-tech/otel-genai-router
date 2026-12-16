@@ -215,6 +215,7 @@ def collect_metadata(rows: list[dict], *, fixture: bool) -> dict:
             )
         },
         "models": sorted({r["model"] for r in rows}),
+        "models_by_tier": {t: sorted({r["model"] for r in rows if r["tier"] == t}) for t in TIERS},
         "run_date_utc": {"first": stamps[0], "last": stamps[-1]} if stamps else None,
         "git_commit": _git("rev-parse", "HEAD"),
         "git_dirty": bool(status) if status is not None else None,
@@ -253,6 +254,12 @@ def summarize(rows: list[dict]) -> dict:
     if len(flags) > 1:
         raise ValueError("raw rows mix fixture and real rows; refusing to summarize")
     settings = arm_settings(rows)
+    strong_models = sorted({r["model"] for r in rows if r["tier"] == "strong"})
+    if len(strong_models) > 1:
+        raise ValueError(
+            f"raw rows mix strong models {strong_models}; mixing models invalidates the "
+            "comparison. Use one strong model for the whole study (run_benchmark --strong-model)."
+        )
     keys, info = group_keys(rows)
     arms: dict[str, dict] = {}
     for arm in sorted({k[1] for k in keys}):

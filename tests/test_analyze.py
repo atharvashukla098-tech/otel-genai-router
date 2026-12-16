@@ -174,3 +174,14 @@ def test_environment_metadata_keys(summary):
     else:
         assert meta["constraints_sha256"] is None
     assert "google-genai" in meta["packages"]  # existing keys unchanged
+
+
+def test_mixed_strong_models_fail_loudly(rows):
+    other = dict(next(r for r in rows if r["tier"] == "strong"), model="other-strong")
+    with pytest.raises(ValueError, match="mix strong models"):
+        analyze.summarize([*rows, other])
+
+
+def test_models_by_tier_recorded_in_metadata(summary):
+    by_tier = summary["metadata"]["models_by_tier"]
+    assert len(by_tier["strong"]) == 1 and len(by_tier["fast"]) == 1
