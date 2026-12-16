@@ -27,7 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from otel_genai_router.pricing import FAST_MODEL, STRONG_MODEL
-from otel_genai_router.providers.base import ProviderError, Response
+from otel_genai_router.providers.base import DailyQuotaExhausted, ProviderError, Response
 from otel_genai_router.tracer import traced_call
 
 ROUTER_RULE_VERSION = "v1"
@@ -160,6 +160,8 @@ def run_router(
                 fallback_reason=reason,
                 thinking_level=level,
             )
+        except DailyQuotaExhausted:
+            raise  # no retry, no fallback: the caller must stop and leave the key pending
         except ProviderError as exc:
             err = exc
         item = Attempt(

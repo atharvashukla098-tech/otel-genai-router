@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from google.genai import errors
 
-from otel_genai_router.providers.base import ProviderError, Response
+from otel_genai_router.providers.base import DailyQuotaExhausted, ProviderError, Response
 from otel_genai_router.providers.fake import FakeProvider
 from otel_genai_router.providers.gemini import GeminiProvider, map_usage
 
@@ -98,3 +98,30 @@ def test_transport_error_maps_to_retryable_provider_error():
     with pytest.raises(ProviderError) as info:
         GeminiProvider(stub_client(TimeoutError("read timed out"))).generate("m", "p")
     assert info.value.code is None and info.value.retryable
+
+
+DAILY_429 = (
+    "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'quota', 'details': ["
+    "{'violations': [{'quotaId': 'GenerateRequestsPerDayPerProjectPerModel-FreeTier'}]}, "
+    "{'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '46787s'}]}}"
+)
+
+
+def api_error(code, message):
+    return errors.APIError(code, {"error": {"code": code, "message": message, "status": "X"}})
+
+
+def test_daily_quota_429_raises_non_retryable_with_model_and_delay():
+    exc = api_error(429, DAILY_429)
+    with pytest.raises(DailyQuotaExhausted) as info:
+        GeminiProvider(stub_client(exc)).generate("gemini-3.6-flash", "hi")
+    err = info.value
+    assert isinstance(err, ProviderError) and err.code == 429 and not err.retryable
+    assert err.model == "gemini-3.6-flash" and err.retry_delay == "46787s"
+
+
+def test_per_minute_429_stays_a_retryable_provider_error():
+    exc = api_error(429, "GenerateRequestsPerMinutePerProjectPerModel-FreeTier exceeded")
+    with pytest.raises(ProviderError) as info:
+        GeminiProvider(stub_client(exc)).generate("gemini-x", "hi")
+    assert not isinstance(info.value, DailyQuotaExhausted) and info.value.retryable

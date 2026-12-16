@@ -20,6 +20,27 @@ class ProviderError(Exception):
         return self.code is None or self.code == 429 or self.code >= 500
 
 
+class DailyQuotaExhausted(ProviderError):
+    """A 429 for a per-day quota (quotaId contains ``PerDay``). Not retryable and never falls
+    back: a retry cannot succeed before the quota resets, and a fallback would change the model."""
+
+    def __init__(
+        self,
+        code: int | None = 429,
+        message: str = "",
+        *,
+        model: str | None = None,
+        retry_delay: str | None = None,
+    ):
+        super().__init__(code, message)
+        self.model = model
+        self.retry_delay = retry_delay
+
+    @property
+    def retryable(self) -> bool:
+        return False
+
+
 @dataclass
 class Response:
     text: str

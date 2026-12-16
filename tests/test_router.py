@@ -4,7 +4,7 @@ import pytest
 
 from otel_genai_router import router
 from otel_genai_router.pricing import FAST_MODEL, STRONG_MODEL
-from otel_genai_router.providers.base import ProviderError, Response
+from otel_genai_router.providers.base import DailyQuotaExhausted, ProviderError, Response
 from otel_genai_router.providers.fake import FakeProvider
 from otel_genai_router.router import RouterConfig, choose_tier, run_router
 
@@ -234,3 +234,20 @@ def test_arm_d_level_from_env(monkeypatch):
     run(provider, "D")
     assert provider.calls[0]["thinking_level"] == "HIGH"
     assert router.ARM_D_DEFINITION and router.ARMS == ("A", "B", "C", "D")
+
+
+@pytest.mark.parametrize("arm", ["A", "B", "C", "D"])
+def test_daily_quota_is_not_retried_and_propagates(arm):
+    sleeps = []
+    fake = FakeProvider([DailyQuotaExhausted(429, "PerDay", model=STRONG_MODEL)] * 5)
+    task = "reasoning" if arm != "C" else "extraction"
+    with pytest.raises(DailyQuotaExhausted):
+        run(fake, arm, task=task, sleeps=sleeps)
+    assert len(fake.calls) == 1 and sleeps == []
+
+
+def test_daily_quota_in_arm_b_does_not_fall_back_to_the_other_tier():
+    fake = FakeProvider([DailyQuotaExhausted(429, "PerDay", model=STRONG_MODEL), ok("fast")])
+    with pytest.raises(DailyQuotaExhausted):
+        run(fake, "B", task="reasoning")
+    assert [c["model"] for c in fake.calls] == [STRONG_MODEL]

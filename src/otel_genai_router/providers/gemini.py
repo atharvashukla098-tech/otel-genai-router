@@ -11,8 +11,9 @@ Token accounting (not confirmed against an official page; ``smoke`` prints the r
 from __future__ import annotations
 
 import os
+import re
 
-from otel_genai_router.providers.base import ProviderError, Response
+from otel_genai_router.providers.base import DailyQuotaExhausted, ProviderError, Response
 
 USAGE_FIELDS = (
     "prompt_token_count",
@@ -31,6 +32,16 @@ def map_usage(usage) -> tuple[int, int, int, dict]:
     candidates = raw.get("candidates_token_count") or 0
     thoughts = raw.get("thoughts_token_count") or 0
     return prompt, candidates + thoughts, thoughts, raw
+
+
+def daily_quota_error(code, message: str, model: str) -> DailyQuotaExhausted | None:
+    """Return DailyQuotaExhausted when a 429 names a per-day quota (quotaId contains PerDay)."""
+    if code != 429 or "PerDay" not in message:
+        return None
+    match = re.search(r"retryDelay\W+(\d+(?:\.\d+)?s)", message)
+    return DailyQuotaExhausted(
+        code, message, model=model, retry_delay=match.group(1) if match else None
+    )
 
 
 class GeminiProvider:
@@ -77,7 +88,11 @@ class GeminiProvider:
         try:
             resp = client.models.generate_content(model=model, contents=prompt, config=config)
         except errors.APIError as exc:
-            raise ProviderError(getattr(exc, "code", None), str(exc)) from exc
+            code = getattr(exc, "code", None)
+            daily = daily_quota_error(code, f"{exc} {getattr(exc, 'details', '')}", model)
+            if daily is not None:
+                raise daily from exc
+            raise ProviderError(code, str(exc)) from exc
         except Exception as exc:  # timeouts, SSL and HTTP-client errors; recorded, not fatal
             raise ProviderError(None, f"{type(exc).__name__}: {exc}") from exc
         in_tok, out_tok, reasoning, raw = map_usage(getattr(resp, "usage_metadata", None))
