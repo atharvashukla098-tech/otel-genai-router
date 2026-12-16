@@ -4,9 +4,10 @@ from otel_genai_router.pricing import FAST_MODEL, PRICES, STRONG_MODEL, estimate
 
 
 def test_strong_promo_and_standard():
-    cost = estimate_cost(STRONG_MODEL, 1_000_000, 1_000_000)
-    assert cost["promo"] == pytest.approx(0.75 + 3.75)
-    assert cost["standard"] == pytest.approx(1.50 + 7.50)
+    for model in (STRONG_MODEL, "gemini-3.6-flash"):
+        cost = estimate_cost(model, 1_000_000, 1_000_000)
+        assert cost["promo"] == pytest.approx(0.75 + 3.75)
+        assert cost["standard"] == pytest.approx(1.50 + 7.50)
 
 
 def test_fast_promo_equals_standard():

@@ -52,6 +52,7 @@ _STRONG_STANDARD = Price(
 PRICES: dict[str, tuple[Price, Price]] = {
     FAST_MODEL: (_FAST, _FAST),
     STRONG_MODEL: (_STRONG_PROMO, _STRONG_STANDARD),
+    "gemini-3.6-flash": (_STRONG_PROMO, _STRONG_STANDARD),
 }
 
 
