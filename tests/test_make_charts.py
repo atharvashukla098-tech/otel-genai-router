@@ -93,3 +93,23 @@ def test_incomplete_run_watermark_drawn_when_unmatched(tmp_path, monkeypatch):
     ]
     make_charts.make_charts(analyze.summarize(partial), tmp_path)
     assert texts.count("INCOMPLETE RUN") == 3
+
+
+def test_charts_handle_zero_and_hundred_percent_pass_rates(tmp_path):
+    import test_analyze
+
+    rows = [dict(test_analyze._row("A", None, 1), prompt_id=f"cls-{i:02d}") for i in range(1, 28)]
+    rows += [
+        dict(test_analyze._row("C", None, 1), prompt_id=f"cls-{i:02d}", grader_pass=False)
+        for i in range(1, 28)
+    ]
+    rows_81 = [
+        dict(test_analyze._row("D", "LOW", r), prompt_id=f"cls-{i:02d}")
+        for r in (1, 2, 3)
+        for i in range(1, 28)
+    ]
+    summary = analyze.summarize(rows + rows_81)
+    assert summary["arms"]["C"]["pass_rate"] == 0.0
+    assert summary["arms"]["D"]["pass_rate"] == 1.0
+    paths = make_charts.make_charts(summary, tmp_path)
+    assert len(paths) == 3 and all(p.exists() for p in paths)

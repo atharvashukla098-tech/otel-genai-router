@@ -89,7 +89,9 @@ def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float] | Non
     denom = 1 + z * z / n
     centre = (p + z * z / (2 * n)) / denom
     margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
-    return max(0.0, centre - margin), min(1.0, centre + margin)
+    lo = 0.0 if successes == 0 else min(p, max(0.0, centre - margin))
+    hi = 1.0 if successes == n else max(p, min(1.0, centre + margin))
+    return lo, hi
 
 
 def percentile(values: list[float], q: float) -> float | None:

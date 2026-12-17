@@ -71,7 +71,7 @@ def cost_vs_passrate(summary: dict, path: Path) -> None:
     for arm, stats in summary["arms"].items():
         lo, hi = stats["wilson95"]
         rate = stats["pass_rate"]
-        yerr = [[rate - lo], [hi - rate]]
+        yerr = [[max(0.0, rate - lo)], [max(0.0, hi - rate)]]
         for price, marker, fill in (("promo", "o", True), ("standard", "s", False)):
             ax.errorbar(
                 stats["cost_usd_est"][price]["per_key"],

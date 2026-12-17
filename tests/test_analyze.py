@@ -26,6 +26,8 @@ def test_wilson_matches_hand_computed_values():
     assert hi == 1.0 and lo == pytest.approx(0.7225, abs=1e-3)
     lo, hi = analyze.wilson(5, 10)
     assert (lo, hi) == (pytest.approx(0.2366, abs=1e-3), pytest.approx(0.7634, abs=1e-3))
+    assert analyze.wilson(0, 27)[0] == 0.0
+    assert analyze.wilson(81, 81)[1] == 1.0
     assert analyze.wilson(0, 0) is None
 
 
