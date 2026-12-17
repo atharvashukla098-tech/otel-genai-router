@@ -18,7 +18,9 @@ row (it stays pending), the run flushes, prints how many keys are done and pendi
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -31,7 +33,15 @@ import graders
 from otel_genai_router.exporters import setup_tracing
 from otel_genai_router.providers.base import DailyQuotaExhausted, Response
 from otel_genai_router.providers.fake import FakeProvider
-from otel_genai_router.router import ARMS, RouterConfig, choose_tier, models_from_env, run_router
+from otel_genai_router.router import (
+    ARMS,
+    ROUTER_RULE_VERSION,
+    RouterConfig,
+    arm_d_thinking_level_from_env,
+    choose_tier,
+    models_from_env,
+    run_router,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = REPO_ROOT / "artifacts"
@@ -55,6 +65,7 @@ ROW_FIELDS = (
     "output_tokens",
     "reasoning_tokens",
     "latency_ms",
+    "total_latency_ms",
     "retries",
     "fallback",
     "fallback_reason",
@@ -66,12 +77,17 @@ ROW_FIELDS = (
     "grader_pass",
     "cost_usd_est_promo",
     "cost_usd_est_standard",
+    "trace_id",
+    "run_type",
+    "fixture",
+    "prompts_sha256",
+    "config_fingerprint",
 )
 
 
 class PacedRecordingProvider:
     """Wraps a provider: enforces a minimum interval between requests to the same model and
-    records the wall-clock latency of every provider call (retries included)."""
+    records the wall-clock latency of every provider call (pacing waits tracked separately)."""
 
     def __init__(self, inner, intervals=None, *, clock=time.monotonic, sleep=time.sleep):
         self.inner = inner
@@ -80,6 +96,8 @@ class PacedRecordingProvider:
         self.sleep = sleep
         self._last_start: dict[str, float] = {}
         self.calls: list[dict] = []
+        self.last_request_ms: float | None = None
+        self.total_wait_ms: float = 0.0
 
     def generate(self, model, prompt, **kwargs):
         interval = self.intervals.get(model, 0.0)
@@ -87,6 +105,7 @@ class PacedRecordingProvider:
         if interval and last is not None:
             wait = interval - (self.clock() - last)
             if wait > 0:
+                self.total_wait_ms += wait * 1000
                 self.sleep(wait)
         self._last_start[model] = self.clock()
         start = time.perf_counter()
@@ -96,7 +115,117 @@ class PacedRecordingProvider:
             ok = True
             return response
         finally:
-            self.calls.append({"latency_ms": (time.perf_counter() - start) * 1000, "ok": ok})
+            req_ms = (time.perf_counter() - start) * 1000
+            self.last_request_ms = req_ms
+            self.calls.append({"latency_ms": req_ms, "ok": ok})
+
+
+def repair_jsonl_tail(raw_path: Path) -> bool:
+    """Trim an incomplete or malformed trailing line left by a crash before appending."""
+    if not raw_path.exists():
+        return False
+    data = raw_path.read_bytes()
+    if not data:
+        return False
+    lines = data.splitlines(keepends=True)
+    changed = False
+    while lines:
+        last = lines[-1]
+        if not last.strip():
+            lines.pop()
+            changed = True
+            continue
+        if not last.endswith(b"\n"):
+            lines.pop()
+            changed = True
+            continue
+        try:
+            json.loads(last.decode("utf-8"))
+            break
+        except (UnicodeDecodeError, ValueError):
+            lines.pop()
+            changed = True
+    if changed:
+        raw_path.write_bytes(b"".join(lines))
+    return changed
+
+
+def experiment_fingerprint(
+    prompts_sha256: str, models: dict[str, str], thinking_level: str | None = None
+) -> str:
+    payload = {
+        "prompts_sha256": prompts_sha256,
+        "graders_sha256": graders.graders_sha256(),
+        "router_rule_version": ROUTER_RULE_VERSION,
+        "fast_model": models["fast"],
+        "strong_model": models["strong"],
+        "arm_d_thinking_level": thinking_level or arm_d_thinking_level_from_env(),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def validate_experiment_dir(
+    out_dir: Path,
+    raw_path: Path,
+    models: dict[str, str],
+    prompts_sha256: str,
+    fingerprint: str,
+    *,
+    is_fixture: bool,
+) -> None:
+    """Refuse resuming if existing config or rows come from a different experiment."""
+    meta_path = out_dir / ".experiment_config.json"
+    meta_payload = {
+        "prompts_sha256": prompts_sha256,
+        "graders_sha256": graders.graders_sha256(),
+        "router_rule_version": ROUTER_RULE_VERSION,
+        "models": dict(models),
+        "arm_d_thinking_level": arm_d_thinking_level_from_env(),
+        "fixture": is_fixture,
+        "fingerprint": fingerprint,
+    }
+    if meta_path.exists():
+        saved = json.loads(meta_path.read_text(encoding="utf-8"))
+        if saved.get("fingerprint") != fingerprint or bool(saved.get("fixture")) != is_fixture:
+            raise ValueError(
+                f"experiment config mismatch in {out_dir} "
+                f"(saved={saved.get('fingerprint')}, current={fingerprint}); "
+                "use a separate --out directory"
+            )
+        return
+    if raw_path.exists() and raw_path.stat().st_size > 0:
+        with raw_path.open(encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                row_tier = row.get("tier")
+                row_model = row.get("model")
+                if row_tier in models and row_model and row_model != models[row_tier]:
+                    raise ValueError(
+                        f"raw_runs.jsonl in {out_dir} uses {row_tier} model {row_model!r}, "
+                        f"not {models[row_tier]!r}; use a separate --out directory"
+                    )
+                if row.get("prompts_sha256") and row["prompts_sha256"] != prompts_sha256:
+                    raise ValueError(
+                        f"raw_runs.jsonl in {out_dir} uses a different prompt file hash; "
+                        "use a separate --out directory"
+                    )
+                row_fp = row.get("config_fingerprint")
+                if row_fp and row_fp != fingerprint:
+                    raise ValueError(
+                        f"raw_runs.jsonl in {out_dir} has config fingerprint {row_fp!r} != "
+                        f"{fingerprint!r}; use a separate --out directory"
+                    )
+                if "fixture" in row and bool(row["fixture"]) != is_fixture:
+                    raise ValueError(
+                        f"raw_runs.jsonl in {out_dir} mixes synthetic and live runs; "
+                        "use a separate --out directory"
+                    )
+    meta_path.write_text(json.dumps(meta_payload, indent=2) + "\n", encoding="utf-8")
 
 
 def load_key_state(raw_path: Path) -> dict[tuple[str, str, int], dict]:
@@ -141,7 +270,17 @@ def load_done_keys(raw_path: Path) -> set[tuple[str, str, int]]:
 
 
 def build_rows(
-    run_id: str, prompt: dict, arm: str, repeat: int, result, call_log: list, attempt: int = 1
+    run_id: str,
+    prompt: dict,
+    arm: str,
+    repeat: int,
+    result,
+    call_log: list,
+    attempt: int = 1,
+    *,
+    is_fixture: bool = False,
+    prompts_sha: str | None = None,
+    fingerprint: str | None = None,
 ) -> list:
     rows, cursor = [], 0
     for index, att in enumerate(result.attempts):
@@ -166,6 +305,7 @@ def build_rows(
                 "output_tokens": resp.output_tokens if resp else None,
                 "reasoning_tokens": resp.reasoning_tokens if resp else None,
                 "latency_ms": chunk[-1]["latency_ms"] if chunk else None,
+                "total_latency_ms": att.total_latency_ms,
                 "retries": att.retries,
                 "fallback": att.fallback,
                 "fallback_reason": att.fallback_reason,
@@ -179,6 +319,11 @@ def build_rows(
                 "grader_pass": graders.grade(prompt, resp.text) if resp else None,
                 "cost_usd_est_promo": resp.cost_usd_promo if resp else None,
                 "cost_usd_est_standard": resp.cost_usd_standard if resp else None,
+                "trace_id": att.trace_id,
+                "run_type": "synthetic" if is_fixture else "live",
+                "fixture": is_fixture,
+                "prompts_sha256": prompts_sha,
+                "config_fingerprint": fingerprint,
             }
         )
     return rows
@@ -229,6 +374,8 @@ def run_benchmark(
     sleep_between_keys: float = 0.0,
     config: RouterConfig | None = None,
     models: dict[str, str] | None = None,
+    prompts_sha256: str | None = None,
+    fixture: bool | None = None,
     clock=time.monotonic,
     sleep=time.sleep,
     log=print,
@@ -237,6 +384,19 @@ def run_benchmark(
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_path = out_dir / "raw_runs.jsonl"
+    repair_jsonl_tail(raw_path)
+    effective_models = models or models_from_env()
+    effective_sha = prompts_sha256 or graders.prompts_sha256()
+    is_fixture = bool(isinstance(provider, FakeProvider) if fixture is None else fixture)
+    fingerprint = experiment_fingerprint(effective_sha, effective_models)
+    validate_experiment_dir(
+        out_dir,
+        raw_path,
+        effective_models,
+        effective_sha,
+        fingerprint,
+        is_fixture=is_fixture,
+    )
     state = load_key_state(raw_path)
     current = dict(state)
     paced = PacedRecordingProvider(provider, intervals, clock=clock, sleep=sleep)
@@ -280,7 +440,10 @@ def run_benchmark(
                 validator=graders.structural_validator(prompt),
                 tracer=tracer,
                 config=config,
-                models=models,
+                models=effective_models,
+                run_id=run_id,
+                prompt_id=prompt_id,
+                repeat=repeat,
             )
         except DailyQuotaExhausted as exc:
             # No row for this key: it stays pending for the next day.
@@ -296,7 +459,18 @@ def run_benchmark(
         run_attempt = state[key]["attempt"] + 1 if key in state else 1
         if key in state:
             stats["keys_retried"] += 1
-        rows = build_rows(run_id, prompt, arm, repeat, result, paced.calls[before:], run_attempt)
+        rows = build_rows(
+            run_id,
+            prompt,
+            arm,
+            repeat,
+            result,
+            paced.calls[before:],
+            run_attempt,
+            is_fixture=is_fixture,
+            prompts_sha=effective_sha,
+            fingerprint=fingerprint,
+        )
         with raw_path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write("".join(json.dumps(r) + "\n" for r in rows))
             fh.flush()
@@ -328,7 +502,7 @@ def run_benchmark(
 
 
 def env_number(name: str, default: float) -> float:
-    """Read a non-negative number from the environment; exit 2 with a clear message if invalid."""
+    """Read a non-negative finite number from the environment; exit 2 if invalid."""
     raw = os.environ.get(name)
     if raw is None or raw == "":
         return default
@@ -336,8 +510,8 @@ def env_number(name: str, default: float) -> float:
         value = float(raw)
     except ValueError:
         value = -1.0
-    if value < 0 or value != value:
-        print(f"{name} must be a non-negative number, got {raw!r}", file=sys.stderr)
+    if not math.isfinite(value) or value < 0:
+        print(f"{name} must be a non-negative finite number, got {raw!r}", file=sys.stderr)
         raise SystemExit(2)
     return value
 
@@ -346,6 +520,20 @@ def positive_int(text: str) -> int:
     value = int(text)
     if value <= 0:
         raise argparse.ArgumentTypeError("must be a positive integer")
+    return value
+
+
+def non_negative_int(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be zero or positive")
+    return value
+
+
+def non_negative_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError("must be a finite non-negative number")
     return value
 
 
@@ -388,23 +576,23 @@ def status_report(prompts, raw_path, arms, repeats, models) -> str:
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--arms", default="A,B,C,D")
-    p.add_argument("--repeats", type=int, default=3)
+    p.add_argument("--repeats", type=positive_int, default=3)
     p.add_argument("--out", default=None, help="output dir (default artifacts/; dry-run: temp dir)")
     p.add_argument(
         "--min-interval-fast",
-        type=float,
+        type=non_negative_float,
         default=env_number("BENCH_MIN_INTERVAL_FAST", 4.5),
         help="seconds between fast-model requests (env BENCH_MIN_INTERVAL_FAST, default 4.5)",
     )
     p.add_argument(
         "--min-interval-strong",
-        type=float,
+        type=non_negative_float,
         default=env_number("BENCH_MIN_INTERVAL_STRONG", 13.0),
         help="seconds between strong-model requests (env BENCH_MIN_INTERVAL_STRONG, default 13)",
     )
     p.add_argument(
         "--sleep-between-keys",
-        type=float,
+        type=non_negative_float,
         default=env_number("BENCH_SLEEP_BETWEEN_KEYS", 0.0),
         metavar="SECONDS",
         help="extra pause after each key (env BENCH_SLEEP_BETWEEN_KEYS, default 0)",
@@ -417,7 +605,7 @@ def parse_args(argv=None):
     )
     p.add_argument(
         "--stop-on-daily-quota",
-        type=int,
+        type=non_negative_int,
         default=3,
         metavar="N",
         help="abort after N consecutive keys that end in 429 after full backoff (0 disables)",
@@ -439,17 +627,19 @@ def parse_args(argv=None):
 def main(argv=None) -> int:
     args = parse_args(argv)
     arms = [a.strip().upper() for a in args.arms.split(",") if a.strip()]
-    if not arms or any(a not in ARMS for a in arms):
-        print(f"--arms must be a comma list of {ARMS}", file=sys.stderr)
+    if not arms or any(a not in ARMS for a in arms) or len(arms) != len(set(arms)):
+        print(f"--arms must be a non-empty list of unique arms from {ARMS}", file=sys.stderr)
         return 2
     names = models_from_env()
     if args.fast_model:
         names["fast"] = args.fast_model
     if args.strong_model:
         names["strong"] = args.strong_model
+    prompts_path = Path(args.prompts)
+    prompts = graders.load_prompts(prompts_path)
+    prompts_hash = graders.prompts_sha256(prompts_path)
     if args.status:
         out = Path(args.out) if args.out else DEFAULT_OUT
-        prompts = graders.load_prompts(Path(args.prompts))
         print(status_report(prompts, out / "raw_runs.jsonl", arms, args.repeats, names))
         return 0
     if args.dry_run:
@@ -473,19 +663,25 @@ def main(argv=None) -> int:
             names["strong"]: args.min_interval_strong,
         }
         config = None
-    stats = run_benchmark(
-        graders.load_prompts(Path(args.prompts)),
-        provider,
-        out,
-        arms=arms,
-        repeats=args.repeats,
-        intervals=intervals,
-        max_calls=args.max_calls,
-        stop_on_quota=args.stop_on_daily_quota,
-        sleep_between_keys=0.0 if args.dry_run else args.sleep_between_keys,
-        config=config,
-        models=names,
-    )
+    try:
+        stats = run_benchmark(
+            prompts,
+            provider,
+            out,
+            arms=arms,
+            repeats=args.repeats,
+            intervals=intervals,
+            max_calls=args.max_calls,
+            stop_on_quota=args.stop_on_daily_quota,
+            sleep_between_keys=0.0 if args.dry_run else args.sleep_between_keys,
+            config=config,
+            models=names,
+            prompts_sha256=prompts_hash,
+            fixture=bool(args.dry_run),
+        )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if stats.get("message"):
         print(stats["message"])
     if args.max_calls is not None:

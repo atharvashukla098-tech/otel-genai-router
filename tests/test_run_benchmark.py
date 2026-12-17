@@ -70,11 +70,15 @@ def test_interrupted_run_resumes_without_duplicates(tmp_path):
     assert len({k for k in keys}) == 324
 
 
-def test_partial_trailing_line_is_ignored_on_resume(tmp_path):
+def test_partial_trailing_line_is_trimmed_and_repaired_on_resume(tmp_path):
     run(tmp_path, repeats=1, arms=["A"], max_calls=3)
-    with (tmp_path / "raw_runs.jsonl").open("a") as fh:
+    raw_path = tmp_path / "raw_runs.jsonl"
+    with raw_path.open("a", encoding="utf-8") as fh:
         fh.write('{"prompt_id": "cls-0')
-    assert len(rb.load_done_keys(tmp_path / "raw_runs.jsonl")) == 3
+    assert len(rb.load_done_keys(raw_path)) == 3
+    run(tmp_path, repeats=1, arms=["A"], max_calls=2)
+    rows = read_rows(tmp_path)
+    assert len(rows) == 5
 
 
 def test_rows_graded_costed_and_routed(tmp_path):
@@ -467,5 +471,47 @@ def test_strong_and_fast_model_flags_override_env_and_reach_rows(monkeypatch, tm
     monkeypatch.setenv("ROUTER_STRONG_MODEL", "gemini-3.8-flash")
     argv = ["--dry-run", "--out", str(tmp_path), "--repeats", "1", "--arms", "A,C"]
     assert rb.main([*argv, "--strong-model", "gemini-3.6-flash"]) == 0
-    models = {(r["tier"], r["model"]) for r in read_rows(tmp_path)}
+    rows = read_rows(tmp_path)
+    models = {(r["tier"], r["model"]) for r in rows}
     assert models == {("strong", "gemini-3.6-flash"), ("fast", FAST_MODEL)}
+    assert all(r["fixture"] is True and r["run_type"] == "synthetic" for r in rows)
+    assert all(r["trace_id"] and len(r["trace_id"]) == 32 for r in rows)
+
+
+@pytest.mark.parametrize(
+    "bad_args",
+    [
+        ["--repeats", "0"],
+        ["--repeats", "-1"],
+        ["--min-interval-fast", "-1"],
+        ["--min-interval-strong", "nan"],
+        ["--sleep-between-keys", "inf"],
+        ["--stop-on-daily-quota", "-1"],
+    ],
+)
+def test_cli_validation_rejects_bad_flags(tmp_path, bad_args):
+    with pytest.raises(SystemExit) as info:
+        rb.main(["--dry-run", "--out", str(tmp_path), *bad_args])
+    assert info.value.code == 2
+
+
+def test_cli_rejects_duplicate_arms(tmp_path):
+    assert rb.main(["--dry-run", "--out", str(tmp_path), "--arms", "A,A"]) == 2
+
+
+def test_resume_rejects_changed_model_fingerprint(tmp_path):
+    assert rb.main(["--dry-run", "--out", str(tmp_path), "--repeats", "1", "--arms", "A"]) == 0
+    rc = rb.main(
+        [
+            "--dry-run",
+            "--out",
+            str(tmp_path),
+            "--repeats",
+            "1",
+            "--arms",
+            "A",
+            "--strong-model",
+            "other",
+        ]
+    )
+    assert rc == 2

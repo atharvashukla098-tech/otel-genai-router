@@ -111,7 +111,12 @@ def table(columns: tuple[str, ...], rows: list[dict]) -> list[str]:
 
 def build_report(summary: dict) -> str:
     meta = summary["metadata"]
-    marker = " (SYNTHETIC FIXTURE)" if meta.get("fixture") else ""
+    tags = []
+    if meta.get("fixture"):
+        tags.append("SYNTHETIC FIXTURE")
+    if not meta.get("coverage", {}).get("complete", True):
+        tags.append("INCOMPLETE RUN")
+    marker = f" ({', '.join(tags)})" if tags else ""
     arm_rows, task_rows = [], []
     for arm, stats in sorted(summary["arms"].items()):
         arm_rows.append({"Arm": arm, **_common(stats)})
@@ -134,6 +139,9 @@ def build_report(summary: dict) -> str:
         f"- python: {meta.get('python') or NA}",
         f"- thinking level by arm: {json.dumps(levels, sort_keys=True)}",
         f"- fixture: {bool(meta.get('fixture'))}",
+        f"- coverage: {json.dumps(meta.get('coverage'), sort_keys=True)}",
+        f"- sample size note: {meta.get('note_small_n') or NA}",
+        f"- latency definition: {meta.get('latency_definition') or NA}",
         f"- re-attempted keys: {json.dumps(meta.get('reattempts'), sort_keys=True)}",
         f"- cost note: {meta.get('cost_note') or NA}",
     ]

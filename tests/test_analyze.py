@@ -185,3 +185,36 @@ def test_mixed_strong_models_fail_loudly(rows):
 def test_models_by_tier_recorded_in_metadata(summary):
     by_tier = summary["metadata"]["models_by_tier"]
     assert len(by_tier["strong"]) == 1 and len(by_tier["fast"]) == 1
+
+
+def test_mixed_fast_models_fail_loudly(rows):
+    other = dict(next(r for r in rows if r["tier"] == "fast"), model="other-fast")
+    with pytest.raises(ValueError, match="mix fast models"):
+        analyze.summarize([*rows, other])
+
+
+def test_incomplete_coverage_marked_and_rejected_with_require_complete(tmp_path):
+    r1 = _row("A", None, 1)
+    r2 = _row("C", None, 1)
+    r3 = dict(_row("C", None, 1), prompt_id="cls-02")
+    partial = [r1, r2, r3]
+    summary = analyze.summarize(partial)
+    assert summary["metadata"]["coverage"]["complete"] is False
+    assert summary["metadata"]["coverage"]["matched_keys"] == 1
+    assert "2 prompts x 1 repeat(s) across 2 arm(s)" in summary["metadata"]["note_small_n"]
+    with pytest.raises(ValueError, match="incomplete coverage"):
+        analyze.summarize(partial, require_complete=True)
+    raw_file = tmp_path / "raw.jsonl"
+    raw_file.write_text("".join(json.dumps(r) + "\n" for r in partial), encoding="utf-8")
+    assert (
+        analyze.main(
+            ["--raw", str(raw_file), "--require-complete", "--out", str(tmp_path / "s.json")]
+        )
+        == 2
+    )
+
+
+def test_synthetic_run_type_marked_fixture():
+    row = _row("A", None, 1)
+    row["run_type"] = "synthetic"
+    assert analyze.summarize([row])["metadata"]["fixture"] is True

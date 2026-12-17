@@ -121,3 +121,38 @@ def test_thinking_level_attribute_only_when_set(spans):
     assert with_level.attributes["router.thinking_level"] == "LOW"
     assert "router.thinking_level" not in without.attributes
     assert [c["thinking_level"] for c in fake.calls] == ["LOW", None]
+
+
+def test_correlation_ids_and_pacing_isolated_latency(spans):
+    exporter, tracer = spans
+
+    class PacingFake:
+        last_request_ms = 12.5
+        total_wait_ms = 500.0
+
+        def generate(self, model, prompt, **kw):
+            self.total_wait_ms += 2000.0
+            return Response("ok", 5, 2)
+
+    stats = {}
+    resp = traced_call(
+        PacingFake(),
+        FAST_MODEL,
+        "p",
+        route="fast",
+        tier="fast",
+        arm="C",
+        tracer=tracer,
+        stats=stats,
+        run_id="run-123",
+        prompt_id="cls-01",
+        repeat=1,
+    )
+    span = exporter.get_finished_spans()[0]
+    assert span.attributes["router.run_id"] == "run-123"
+    assert span.attributes["router.prompt_id"] == "cls-01"
+    assert span.attributes["router.repeat"] == 1
+    assert span.attributes["router.latency_ms"] == pytest.approx(12.5)
+    assert resp.latency_ms == pytest.approx(12.5)
+    assert resp.trace_id == stats["trace_id"] and len(resp.trace_id) == 32
+    assert stats["total_no_pacing_ms"] >= 0 and stats["total_no_pacing_ms"] < 1500.0

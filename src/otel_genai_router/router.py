@@ -106,6 +106,8 @@ class Attempt:
     fallback: bool = False
     fallback_reason: str | None = None
     thinking_level: str | None = None
+    trace_id: str | None = None
+    total_latency_ms: float | None = None
 
 
 @dataclass
@@ -133,6 +135,9 @@ def run_router(
     config: RouterConfig | None = None,
     models: dict[str, str] | None = None,
     arm_d_thinking_level: str | None = None,
+    run_id: str | None = None,
+    prompt_id: str | None = None,
+    repeat: int | None = None,
 ) -> RouterResult:
     """Run one prompt under arm A (always strong), B (rules 1-5), C (always fast) or D."""
     if arm not in ARMS:
@@ -159,6 +164,9 @@ def run_router(
                 fallback=fallback,
                 fallback_reason=reason,
                 thinking_level=level,
+                run_id=run_id,
+                prompt_id=prompt_id,
+                repeat=repeat,
             )
         except DailyQuotaExhausted:
             raise  # no retry, no fallback: the caller must stop and leave the key pending
@@ -175,6 +183,8 @@ def run_router(
             fallback,
             reason,
             level,
+            stats.get("trace_id"),
+            stats.get("total_no_pacing_ms"),
         )
         attempts.append(item)
         return item

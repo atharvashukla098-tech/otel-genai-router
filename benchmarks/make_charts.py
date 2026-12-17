@@ -50,6 +50,18 @@ def _finish(fig, summary: dict, path: Path, caption: str) -> None:
             va="center",
             rotation=25,
         )
+    if not summary["metadata"].get("coverage", {}).get("complete", True):
+        fig.text(
+            0.5,
+            0.35,
+            "INCOMPLETE RUN",
+            fontsize=34,
+            color="#b45309",
+            alpha=0.30,
+            ha="center",
+            va="center",
+            rotation=25,
+        )
     fig.savefig(path, dpi=DPI)
     plt.close(fig)
 
@@ -90,12 +102,17 @@ def latency_p50_p95(summary: dict, path: Path) -> None:
         bars = ax.bar([i + offset for i in range(len(arms))], values, width, label=key.upper())
         ax.bar_label(bars, fmt="%.0f", fontsize=8)
     ax.set_xticks(range(len(arms)), [_label(a) for a in arms])
-    ax.set_ylabel("Latency per prompt run (ms)")
-    ax.set_title("Latency P50 / P95")
+    ax.set_ylabel("Last-request latency per prompt run (ms)")
+    ax.set_title("Last-request latency P50 / P95")
     ax.legend()
     ax.grid(axis="y", alpha=0.3)
     fig.tight_layout(rect=(0, 0.03, 1, 1))
-    _finish(fig, summary, path, "Latency: last request of each attempt, wall clock.")
+    _finish(
+        fig,
+        summary,
+        path,
+        "Last-request API latency only (excludes pacing; spans include retries/pacing).",
+    )
 
 
 def routing_split(summary: dict, path: Path) -> None:

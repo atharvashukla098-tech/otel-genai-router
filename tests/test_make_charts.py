@@ -73,3 +73,23 @@ def test_four_arm_summary_draws_three_charts(tmp_path):
     summary = analyze.summarize(rows)
     paths = make_charts.make_charts(summary, tmp_path)
     assert len(paths) == 3 and all(p.exists() for p in paths)
+
+
+def test_incomplete_run_watermark_drawn_when_unmatched(tmp_path, monkeypatch):
+    import test_analyze
+
+    texts = []
+    original = make_charts.plt.Figure.text
+
+    def spy(self, x, y, s, *a, **k):
+        texts.append(s)
+        return original(self, x, y, s, *a, **k)
+
+    monkeypatch.setattr(make_charts.plt.Figure, "text", spy)
+    partial = [
+        test_analyze._row("A", None, 1),
+        test_analyze._row("C", None, 1),
+        dict(test_analyze._row("C", None, 1), prompt_id="cls-02"),
+    ]
+    make_charts.make_charts(analyze.summarize(partial), tmp_path)
+    assert texts.count("INCOMPLETE RUN") == 3

@@ -16,3 +16,30 @@ def test_jsonl_exporter_writes_parseable_lines(tmp_path):
     assert len(rows[0]["trace_id"]) == 32
     assert rows[0]["status"]["code"] == "UNSET"
     assert rows[0]["end_time_unix_nano"] >= rows[0]["start_time_unix_nano"]
+
+
+def test_setup_tracing_otlp_endpoint_attaches_or_fails_clearly(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    sent = []
+
+    class FakeOtlpExporter:
+        def __init__(self, endpoint):
+            sent.append(endpoint)
+
+        def export(self, spans):
+            from opentelemetry.sdk.trace.export import SpanExportResult
+
+            return SpanExportResult.SUCCESS
+
+        def shutdown(self):
+            pass
+
+    fake_mod = types.ModuleType("opentelemetry.exporter.otlp.proto.http.trace_exporter")
+    fake_mod.OTLPSpanExporter = FakeOtlpExporter
+    monkeypatch.setitem(
+        sys.modules, "opentelemetry.exporter.otlp.proto.http.trace_exporter", fake_mod
+    )
+    setup_tracing(tmp_path / "t.jsonl", console=False, otlp_endpoint="http://127.0.0.1:4318")
+    assert sent == ["http://127.0.0.1:4318"]

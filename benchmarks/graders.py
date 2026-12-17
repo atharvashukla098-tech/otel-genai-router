@@ -42,6 +42,11 @@ def prompts_sha256(path: Path = PROMPTS_PATH) -> str:
     return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
+def graders_sha256() -> str:
+    """SHA-256 of benchmarks/graders.py with CRLF normalised to LF."""
+    return hashlib.sha256(Path(__file__).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def _parse_json(text: str):
     try:
         return json.loads(clean(text))

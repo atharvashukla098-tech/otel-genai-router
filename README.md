@@ -4,8 +4,10 @@ A small Python 3.12 package that sends Gemini calls through a rule-based fast/st
 records each call as an OpenTelemetry GenAI span (written to `artifacts/traces.jsonl`, no Docker or
 collector). A benchmark compares four arms on a fixed, deterministically graded prompt set.
 
-MIT licensed. Status: code and offline tests are complete. No live benchmark has been run yet, so
-this repository contains no measured results.
+MIT licensed. Status: code and offline tests are complete; a partial live free-tier run
+(`60` completed keys / `61` rows across arms A, B, and C, untracked in `artifacts/raw_runs.jsonl`)
+is in progress locally. Do not treat partial rows as a complete comparison; `summary.json` and
+charts will be generated once all arms match.
 
 ## Install
 
@@ -14,8 +16,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev,bench]"
 ```
 
-On Linux/macOS use `.venv/bin/python`. The `gemini` extra installs `google-genai`; `otlp` adds an
-optional OTLP exporter.
+On Linux/macOS use `.venv/bin/python`. The `gemini` extra installs `google-genai`; `otlp` installs
+`opentelemetry-exporter-otlp-proto-http` so `setup_tracing(..., otlp_endpoint="...")` can export
+spans over OTLP HTTP.
 
 ### Reproducible install
 
@@ -54,17 +57,20 @@ $env:GEMINI_API_KEY = "<your key>"
 `report.py` only formats `summary.json` as markdown tables (per arm, and per arm and task type); it
 computes nothing itself.
 
-Useful `run_benchmark.py` flags: `--arms A,B,C,D`, `--repeats 3`, `--out DIR`,
-`--min-interval-fast SECONDS`, `--min-interval-strong SECONDS`, `--sleep-between-keys SECONDS`,
-`--max-calls N`, `--stop-on-daily-quota N`, `--dry-run`. The call-key space is
-27 prompts x 4 arms x 3 repeats = 324 keys `(prompt_id, arm, repeat)`. Repeat is the outermost
-loop, so a partial run stays balanced across arms.
+Useful `run_benchmark.py` flags: `--arms A,B,C,D`, `--repeats N` (default `3`, study uses `1`),
+`--out DIR`, `--min-interval-fast SECONDS`, `--min-interval-strong SECONDS`,
+`--sleep-between-keys SECONDS`, `--max-calls N`, `--stop-on-daily-quota N`, `--dry-run`.
+Loop order is `repeat -> prompt -> arm` across the selected arms; note that stopping mid-loop or
+running single-arm chunks leaves arm key counts uneven until all selected arms complete. `analyze.py`
+reports matched-key coverage (`metadata.coverage`) and `--require-complete` rejects mismatched arms;
+`report.py` and `make_charts.py` visibly mark incomplete outputs (`INCOMPLETE RUN`).
 
-Resume: finished keys are skipped. A key whose latest attempt ended in a retryable error
-(transport error, 429 or 5xx) is re-run automatically and its rows are appended with `attempt` + 1;
-the older rows stay in `raw_runs.jsonl`, and `analyze.py` uses only the latest attempt of each key
-and reports how many keys were re-attempted. Graded failures (a wrong answer) and non-retryable 4xx
-errors (for example 400 or 401) are not re-run, because they would fail the same way.
+Resume: finished keys are skipped. Before appending, `run_benchmark.py` trims any incomplete trailing
+fragment left by a crash so `raw_runs.jsonl` remains parseable, and validates that `--out` matches
+the experiment's prompt hash, graders hash, and fast/strong model IDs. A key whose latest attempt
+ended in a retryable error (transport error, 429 or 5xx) is re-run automatically with `attempt` + 1;
+older rows stay in `raw_runs.jsonl`, and `analyze.py` uses only the latest attempt of each key.
+`--dry-run` marks every row with `"fixture": true` and `"run_type": "synthetic"`.
 
 ## Using this from another project
 
@@ -79,12 +85,22 @@ from otel_genai_router.tracer import traced_call
 
 tracer = setup_tracing("traces.jsonl", console=False).get_tracer("my-app")
 provider = GeminiProvider()  # reads GEMINI_API_KEY
-result = run_router(provider, "Classify: ...", "classification", arm="B", tracer=tracer)
+allowed = {"billing", "technical", "other"}
+result = run_router(
+    provider,
+    "Classify as billing/technical/other: ...",
+    "classification",
+    arm="B",
+    validator=lambda text: text.strip().lower() in allowed,  # required for validation escalation
+    tracer=tracer,
+)
 print(result.final.route, result.final.response.text)
 ```
 
-`examples/use_in_another_app.py` is a runnable version. It uses the fake provider unless you pass
-`--live` and `GEMINI_API_KEY` is set.
+Note: `run_router(..., validator=None)` escalates on broken JSON or invalid labels **only** when the
+caller supplies `validator`; otherwise only empty responses trigger escalation.
+`examples/use_in_another_app.py` is a runnable example (offline by default; `--live` requires
+`GEMINI_API_KEY` and exits with code 2 if missing).
 
 ## Rate limits and chunked runs
 
@@ -191,11 +207,14 @@ checks). No model grades another model. Output format is strict: extra prose fai
 
 ## What is recorded
 
-- `artifacts/raw_runs.jsonl`: one row per provider call, including errors and 429 counts, with the
-  run `attempt` number and the `thinking_level` (null for arms A, B, C). Failed calls are never
-  dropped and count as failures in pass rate.
-- `artifacts/traces.jsonl`: one OpenTelemetry span per logical call. Prompt and response text are
-  not put on spans.
+- `artifacts/raw_runs.jsonl`: one row per provider call, including errors and 429 counts, `attempt`,
+  `thinking_level` (null for A, B, C), `trace_id`, `run_type` (`live` vs `synthetic`), `fixture`,
+  `prompts_sha256`, `config_fingerprint`, last-request `latency_ms`, and `total_latency_ms`
+  (covering retries/backoff when recorded). Failed calls count as failures in pass rate.
+- `artifacts/traces.jsonl`: one OpenTelemetry span per logical call (`router.run_id`,
+  `router.prompt_id`, `router.repeat` correlate back to `raw_runs.jsonl`; prompt/response text omitted).
+  `router.latency_ms` records last-request provider call time (excluding benchmark pacing waits), while
+  `router.total_ms` is the full span wall clock (including retries, backoff, and any wrapper waits).
 - `artifacts/summary.json`: pass rate with Wilson 95% intervals, latency P50/P95, token counts,
   estimated cost, library versions, model IDs, git commit, and the prompt file hash.
 
@@ -216,8 +235,9 @@ checks). No model grades another model. Output format is strict: extra prose fai
   `max_output_tokens=4096`. `client.interactions.create` exists in the installed `google-genai`
   3.9.0, but its request body is untyped, so it was not used. The choice is isolated in
   `providers/gemini.py`. Which call Google recommends today is unverified.
-- Sample size is small: 27 prompts, 3 repeats per arm. Repeats are not independent samples, and
-  the confidence intervals are wide.
+- Sample size is small: the free-tier live study runs 27 prompts with `--repeats 1` (108 keys
+  total across 4 arms; the synthetic fixture uses 2 repeats / 54 keys per arm across 3 arms).
+  `summary.json`'s `metadata.note_small_n` computes actual prompt/repeat/arm counts from the rows.
 - Span attribute names follow the OpenTelemetry GenAI semantic conventions (status: Development) as
   read on 2026-12-16. They may change.
 - Quota risk: an unverified free-tier limit
@@ -235,9 +255,10 @@ checks). No model grades another model. Output format is strict: extra prose fai
 
 ## Threats to validity
 
-- Small n: 27 prompts, 3 repeats per arm; repeats of one prompt are not independent samples.
-- Free-tier latency includes queueing and server load; pacing waits and backoff sleeps are excluded
-  from measured latency.
+- Small n: 27 prompts x 1 repeat per arm in the free-tier study (`--repeats 1`, no repeat variance).
+- Latency metrics differ: benchmark summaries and charts plot **last-request API latency**
+  (`latency_ms`, excluding pacing waits and prior retry/backoff sleeps); `total_latency_ms` records
+  end-to-end duration including retries/backoff; OTel `router.total_ms` covers the whole span.
 - Thinking settings differ: arms A, B and C use the model default level, arm D uses `LOW`, and the
   fast model's default is unchanged.
 - Promotional pricing for the strong model ends 2026-12-31. Both price points are reported; promo

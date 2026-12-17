@@ -82,3 +82,13 @@ def test_cli_stdout_equals_file_and_fixture_refused_in_artifacts(tmp_path, summa
     refused = report.ARTIFACTS / "results_table_test_refused.md"
     assert report.main(["--summary", str(src), "--out", str(refused)]) == 2
     assert not refused.exists()
+
+
+def test_incomplete_run_marked_in_headings():
+    text = report.build_report(
+        analyze.summarize(
+            [_row("A", None, 1), _row("C", None, 1), dict(_row("C", None, 1), prompt_id="cls-02")]
+        )
+    )
+    assert "## Per arm (INCOMPLETE RUN)" in text
+    assert "## Per arm and task type (INCOMPLETE RUN)" in text

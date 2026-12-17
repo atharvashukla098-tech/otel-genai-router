@@ -54,6 +54,7 @@ class Response:
     cost_usd_promo: float | None = None
     cost_usd_standard: float | None = None
     latency_ms: float | None = None
+    trace_id: str | None = None
 
 
 class Provider(Protocol):

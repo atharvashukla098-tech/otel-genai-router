@@ -6,5 +6,6 @@ __pycache__/
 .agents/
 artifacts/traces.jsonl
 artifacts/smoke*.json
+artifacts/.experiment_config.json
 *.egg-info/
 dist/

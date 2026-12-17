@@ -37,13 +37,48 @@ from otel_genai_router.router import ROUTER_RULE_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = REPO_ROOT / "artifacts"
-SMALL_N_NOTE = (
-    "n is small (27 prompts x 3 repeats per arm); confidence intervals are wide and repeats of "
-    "the same prompt are not independent samples."
-)
 TIERS = ("fast", "strong")
-LATENCY_DEFINITION = "per key: sum of the last-request wall-clock latency of each attempt row"
+LATENCY_DEFINITION = (
+    "latency_ms per key: sum of the last-request provider call duration of each attempt row "
+    "(excludes pacing and prior retry/backoff sleeps); latency_total_ms covers retries/backoff "
+    "when recorded; OTel span duration covers retries, backoff sleeps, and wrapper waits."
+)
 COST_NOTE = "Estimated at published API list price from token counts; not a billed amount."
+
+
+def small_n_note(rows: list[dict], complete: bool) -> str:
+    n_prompts = len({r["prompt_id"] for r in rows})
+    n_repeats = len({int(r.get("repeat") or 1) for r in rows})
+    n_arms = len({r["arm"] for r in rows})
+    status = "" if complete else "; incomplete coverage across arms"
+    return (
+        f"n is small ({n_prompts} prompts x {n_repeats} repeat(s) across {n_arms} arm(s){status}); "
+        "confidence intervals are wide and repeats of the same prompt are not independent samples."
+    )
+
+
+def coverage_info(keys: dict[tuple, list[dict]]) -> dict:
+    """Measure per-arm (prompt_id, repeat) coverage and whether all present arms match."""
+    arm_sets: dict[str, set[tuple[str, int]]] = {}
+    for pid, arm, repeat in keys:
+        arm_sets.setdefault(arm, set()).add((pid, repeat))
+    if not arm_sets:
+        return {"complete": False, "matched_keys": 0, "union_keys": 0, "arms": {}}
+    union_keys = set().union(*arm_sets.values())
+    matched_keys = set.intersection(*arm_sets.values())
+    complete = len(matched_keys) == len(union_keys) and len(union_keys) > 0
+    return {
+        "complete": complete,
+        "matched_keys": len(matched_keys),
+        "union_keys": len(union_keys),
+        "arms": {
+            arm: {
+                "keys": len(s),
+                "missing_from_union": len(union_keys - s),
+            }
+            for arm, s in sorted(arm_sets.items())
+        },
+    }
 
 
 def wilson(successes: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
@@ -123,6 +158,11 @@ def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
         for group in keys
         if any(r["latency_ms"] is not None for r in group)
     ]
+    total_latencies = [
+        sum(r["total_latency_ms"] for r in group)
+        for group in keys
+        if group and all(r.get("total_latency_ms") is not None for r in group)
+    ]
     promo = _sum(rows, "cost_usd_est_promo")
     standard = _sum(rows, "cost_usd_est_standard")
     return {
@@ -143,6 +183,11 @@ def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
             "p50": percentile(latencies, 50),
             "p95": percentile(latencies, 95),
             "n": len(latencies),
+        },
+        "latency_total_ms": {
+            "p50": percentile(total_latencies, 50),
+            "p95": percentile(total_latencies, 95),
+            "n": len(total_latencies),
         },
         "route_split": {
             "rows_by_tier": {t: sum(1 for r in rows if r["tier"] == t) for t in TIERS},
@@ -191,9 +236,15 @@ def _constraints_sha256() -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
 
 
-def collect_metadata(rows: list[dict], *, fixture: bool) -> dict:
+def collect_metadata(
+    rows: list[dict], *, fixture: bool, coverage: dict, prompts_sha256: str | None = None
+) -> dict:
     status = _git("status", "--porcelain")
     stamps = sorted(r["ts_utc"] for r in rows)
+    row_hashes = sorted({r["prompts_sha256"] for r in rows if r.get("prompts_sha256")})
+    effective_prompts_sha = prompts_sha256 or (
+        row_hashes[0] if row_hashes else graders.prompts_sha256()
+    )
     return {
         "fixture": fixture,
         "python": platform.python_version(),
@@ -219,7 +270,7 @@ def collect_metadata(rows: list[dict], *, fixture: bool) -> dict:
         "run_date_utc": {"first": stamps[0], "last": stamps[-1]} if stamps else None,
         "git_commit": _git("rev-parse", "HEAD"),
         "git_dirty": bool(status) if status is not None else None,
-        "prompts_sha256": graders.prompts_sha256(),
+        "prompts_sha256": effective_prompts_sha,
         "router_rule_version": ROUTER_RULE_VERSION,
         "latency_definition": LATENCY_DEFINITION,
         "cost_note": COST_NOTE,
@@ -230,7 +281,8 @@ def collect_metadata(rows: list[dict], *, fixture: bool) -> dict:
             }
             for model, pair in PRICES.items()
         },
-        "note_small_n": SMALL_N_NOTE,
+        "coverage": coverage,
+        "note_small_n": small_n_note(rows, coverage["complete"]),
     }
 
 
@@ -249,18 +301,33 @@ def arm_settings(rows: list[dict]) -> dict[str, dict]:
     return settings
 
 
-def summarize(rows: list[dict]) -> dict:
-    flags = {bool(r.get("fixture")) for r in rows}
+def summarize(
+    rows: list[dict], *, require_complete: bool = False, prompts_sha256: str | None = None
+) -> dict:
+    flags = {bool(r.get("fixture") or r.get("run_type") == "synthetic") for r in rows}
     if len(flags) > 1:
         raise ValueError("raw rows mix fixture and real rows; refusing to summarize")
     settings = arm_settings(rows)
-    strong_models = sorted({r["model"] for r in rows if r["tier"] == "strong"})
-    if len(strong_models) > 1:
-        raise ValueError(
-            f"raw rows mix strong models {strong_models}; mixing models invalidates the "
-            "comparison. Use one strong model for the whole study (run_benchmark --strong-model)."
-        )
+    for tier in TIERS:
+        tier_models = sorted({r["model"] for r in rows if r["tier"] == tier})
+        if len(tier_models) > 1:
+            raise ValueError(
+                f"raw rows mix {tier} models {tier_models}; mixing models invalidates the "
+                f"comparison. Use one {tier} model for the whole study."
+            )
+    row_hashes = sorted({r["prompts_sha256"] for r in rows if r.get("prompts_sha256")})
+    if len(row_hashes) > 1:
+        raise ValueError(f"raw rows mix prompt hashes {row_hashes}; refusing to summarize")
+    row_fps = sorted({r["config_fingerprint"] for r in rows if r.get("config_fingerprint")})
+    if len(row_fps) > 1:
+        raise ValueError(f"raw rows mix config fingerprints {row_fps}; refusing to summarize")
     keys, info = group_keys(rows)
+    coverage = coverage_info(keys)
+    if require_complete and not coverage["complete"]:
+        raise ValueError(
+            f"incomplete coverage across arms ({coverage['matched_keys']}/{coverage['union_keys']} "
+            "matched keys); finish the benchmark or omit --require-complete"
+        )
     arms: dict[str, dict] = {}
     for arm in sorted({k[1] for k in keys}):
         arm_keys = {k: g for k, g in keys.items() if k[1] == arm}
@@ -272,7 +339,12 @@ def summarize(rows: list[dict]) -> dict:
                 [arm_keys[k] for k in sub], [info[k] for k in sub]
             )
         arms[arm] = entry
-    metadata = collect_metadata(rows, fixture=flags == {True})
+    metadata = collect_metadata(
+        rows,
+        fixture=flags == {True},
+        coverage=coverage,
+        prompts_sha256=prompts_sha256,
+    )
     metadata["arm_settings"] = settings
     metadata["reattempts"] = {
         "keys": sum(1 for i in info.values() if i["attempts"] > 1),
@@ -292,13 +364,22 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(description="Summarize raw_runs.jsonl into summary.json")
     p.add_argument("--raw", default=str(ARTIFACTS / "raw_runs.jsonl"))
     p.add_argument("--out", default=str(ARTIFACTS / "summary.json"))
+    p.add_argument("--prompts", default=None, help="optional prompts file to record SHA-256")
+    p.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="refuse to summarize unless all arms share identical (prompt_id, repeat) keys",
+    )
     args = p.parse_args(argv)
     rows = load_rows(args.raw)
     if not rows:
         print(f"no rows in {args.raw}", file=sys.stderr)
         return 2
+    prompts_sha = graders.prompts_sha256(Path(args.prompts)) if args.prompts else None
     try:
-        summary = summarize(rows)
+        summary = summarize(
+            rows, require_complete=args.require_complete, prompts_sha256=prompts_sha
+        )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2

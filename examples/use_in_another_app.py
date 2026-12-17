@@ -27,7 +27,13 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--live", action="store_true", help="call Gemini (needs GEMINI_API_KEY)")
     args = parser.parse_args(argv)
-    if args.live and os.environ.get("GEMINI_API_KEY"):
+    if args.live:
+        if not os.environ.get("GEMINI_API_KEY"):
+            print(
+                "GEMINI_API_KEY is not set; set it before using --live or omit --live.",
+                file=sys.stderr,
+            )
+            return 2
         from otel_genai_router.providers.gemini import GeminiProvider
 
         provider = GeminiProvider()
@@ -41,9 +47,18 @@ def main(argv=None) -> int:
     prompt = "Reply with one word: pong"
     traced_call(provider, FAST_MODEL, prompt, route="fast", tier="fast", tracer=tracer)
 
-    # 2. One routed call (arm B applies the router rules).
+    # 2. One routed call (arm B applies the router rules and only escalates when a validator
+    # is supplied and returns False).
     task_type = "classification"
-    result = run_router(provider, prompt, task_type, arm="B", tracer=tracer)
+    allowed = {"pong", "ok"}
+    result = run_router(
+        provider,
+        prompt,
+        task_type,
+        arm="B",
+        validator=lambda text: text.strip().lower() in allowed,
+        tracer=tracer,
+    )
 
     print(f"tier for {task_type}: {choose_tier(task_type, prompt)}")
     print(f"routed via: {result.final.route} (model {result.final.model})")

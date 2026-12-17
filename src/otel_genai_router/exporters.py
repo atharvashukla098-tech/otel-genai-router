@@ -53,10 +53,18 @@ class JsonlSpanExporter(SpanExporter):
         pass
 
 
-def setup_tracing(path, console: bool = True) -> TracerProvider:
-    """Build a TracerProvider writing to ``path`` (and the console if requested)."""
+def setup_tracing(path, console: bool = True, otlp_endpoint: str | None = None) -> TracerProvider:
+    """Build a TracerProvider writing to ``path`` (optional console and OTLP HTTP exporter)."""
     provider = TracerProvider(resource=Resource.create({"service.name": "otel-genai-router"}))
     provider.add_span_processor(SimpleSpanProcessor(JsonlSpanExporter(path)))
     if console:
         provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+    if otlp_endpoint is not None:
+        try:
+            from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        except ImportError as exc:
+            raise RuntimeError(
+                "otlp_endpoint requires the 'otlp' extra: pip install 'otel-genai-router[otlp]'"
+            ) from exc
+        provider.add_span_processor(SimpleSpanProcessor(OTLPSpanExporter(endpoint=otlp_endpoint)))
     return provider

@@ -19,3 +19,17 @@ def test_example_runs_offline_and_writes_spans():
     spans = [json.loads(s) for s in trace.read_text(encoding="utf-8").splitlines() if s.strip()]
     assert len(spans) >= 2
     assert all(s["attributes"]["gen_ai.operation.name"] == "generate_content" for s in spans)
+
+
+def test_example_live_without_key_fails_loudly():
+    env = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
+    env["OTEL_GENAI_ROUTER_NO_DOTENV"] = "1"
+    proc = subprocess.run(
+        [sys.executable, str(EXAMPLE), "--live"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 2
+    assert "GEMINI_API_KEY" in proc.stderr
