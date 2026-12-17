@@ -37,6 +37,10 @@ def test_cells_use_documented_formats(summary):
     assert "SYNTHETIC FIXTURE" in text
     promo = arm["cost_usd_est"]["promo"]["per_key"]
     assert f"{promo:.6f}" in text
+    assert (
+        f"| {arm['tokens']['input']} | {arm['tokens']['output']} | {arm['tokens']['reasoning']} |"
+        in text
+    )
 
 
 def test_null_values_render_as_na():
@@ -63,6 +67,7 @@ def test_null_values_render_as_na():
     cells = report._common(stats)
     assert cells["Pass rate"] == "n/a" and cells["Wilson 95%"] == "n/a"
     assert cells["Latency P50 (ms)"] == "n/a" and cells["Cost promo/key (USD)"] == "n/a"
+    assert cells["Tokens in"] == "n/a" and cells["Tokens reasoning"] == "n/a"
     assert cells["Re-attempted keys"] == "0"
 
 

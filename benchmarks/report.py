@@ -28,6 +28,9 @@ ARM_COLUMNS = (
     "Cost standard/key (USD)",
     "Latency P50 (ms)",
     "Latency P95 (ms)",
+    "Tokens in",
+    "Tokens out",
+    "Tokens reasoning",
     "Rows fast",
     "Rows strong",
     "Fallback rows",
@@ -48,6 +51,9 @@ TASK_COLUMNS = (
     "Cost standard/key (USD)",
     "Latency P50 (ms)",
     "Latency P95 (ms)",
+    "Tokens in",
+    "Tokens out",
+    "Tokens reasoning",
     "Rows fast",
     "Rows strong",
     "Fallback rows",
@@ -60,6 +66,10 @@ TASK_COLUMNS = (
 
 def fmt_num(value, digits: int) -> str:
     return NA if value is None else f"{value:.{digits}f}"
+
+
+def fmt_int(value) -> str:
+    return NA if value is None else str(int(value))
 
 
 def fmt_pass(stats: dict) -> str:
@@ -78,6 +88,7 @@ def fmt_interval(stats: dict) -> str:
 def _common(stats: dict) -> dict:
     cost = stats["cost_usd_est"]
     counts = stats["counts"]
+    tokens = stats.get("tokens") or {}
     return {
         "Keys": str(stats["keys"]),
         "Pass rate": fmt_pass(stats),
@@ -88,6 +99,9 @@ def _common(stats: dict) -> dict:
         "Cost standard/key (USD)": fmt_num(cost["standard"]["per_key"], 6),
         "Latency P50 (ms)": fmt_num(stats["latency_ms"]["p50"], 0),
         "Latency P95 (ms)": fmt_num(stats["latency_ms"]["p95"], 0),
+        "Tokens in": fmt_int(tokens.get("input")),
+        "Tokens out": fmt_int(tokens.get("output")),
+        "Tokens reasoning": fmt_int(tokens.get("reasoning")),
         "Rows fast": str(stats["route_split"]["rows_by_tier"]["fast"]),
         "Rows strong": str(stats["route_split"]["rows_by_tier"]["strong"]),
         "Fallback rows": str(counts["fallback_rows"]),

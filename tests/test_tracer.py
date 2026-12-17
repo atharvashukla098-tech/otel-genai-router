@@ -153,6 +153,7 @@ def test_correlation_ids_and_pacing_isolated_latency(spans):
     assert span.attributes["router.prompt_id"] == "cls-01"
     assert span.attributes["router.repeat"] == 1
     assert span.attributes["router.latency_ms"] == pytest.approx(12.5)
+    assert span.attributes["router.total_ms"] == stats["total_ms"]
     assert resp.latency_ms == pytest.approx(12.5)
     assert resp.trace_id == stats["trace_id"] and len(resp.trace_id) == 32
     assert stats["total_no_pacing_ms"] >= 0 and stats["total_no_pacing_ms"] < 1500.0

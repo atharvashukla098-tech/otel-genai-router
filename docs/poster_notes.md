@@ -36,8 +36,9 @@ Facts that are true from the code today. Every measured number is a TODO to fill
 
 ## Free-tier run (facts)
 - Measured 2026-12-17 00:30 IST: gemini-3.6-flash free quota is 20 requests/day/model (quotaId GenerateRequestsPerDayPerProjectPerModel-FreeTier); reset 13:30 IST.
-- Study uses --repeats 1 (108 keys) and strong model gemini-3.6-flash; gemini-3.8-flash returned 503/504 and is not used.
-- Partial run rows (61, commits 2a0d0d8..04fbb53) are kept and resumed; same code behavior, commit 04fbb53 only added a price entry.
+- Study uses --repeats 1 (27 prompts/arm) and strong model gemini-3.6-flash; gemini-3.8-flash returned 503/504 and is not used.
+- Completed as of 2026-12-17: 60/81 keys across arms A, B, C (C: 27/27, B: 18/27, A: 15/27; 21 strong calls remaining across A and B).
+- 2026-12-17 chunk (`run_id=5e90e8aa2e7e`, `max_retries=4`): 4 Arm A keys (`ext-07..09`, `rsn-01`) failed with upstream `504 DEADLINE_EXCEEDED` / `503 UNAVAILABLE`, burning all 20 daily strong calls before `rsn-01` Arm B hit daily `429` (`retryDelay=78827s`). Added `--max-retries` and `--stop-on-5xx` so later chunks stop early during 5xx spikes instead of exhausting daily quota.
 - Per-day 429 is not retried, no arm B fallback, no row written, exit code 3.
 - No repeat variance (one repeat, temperature 0).
 

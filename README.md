@@ -59,7 +59,8 @@ computes nothing itself.
 
 Useful `run_benchmark.py` flags: `--arms A,B,C,D`, `--repeats N` (default `3`, study uses `1`),
 `--out DIR`, `--min-interval-fast SECONDS`, `--min-interval-strong SECONDS`,
-`--sleep-between-keys SECONDS`, `--max-calls N`, `--stop-on-daily-quota N`, `--dry-run`.
+`--sleep-between-keys SECONDS`, `--max-calls N`, `--max-retries N` (default `4`),
+`--stop-on-daily-quota N`, `--stop-on-5xx N` (CLI default `2`), `--dry-run`.
 Loop order is `repeat -> prompt -> arm` across the selected arms; note that stopping mid-loop or
 running single-arm chunks leaves arm key counts uneven until all selected arms complete. `analyze.py`
 reports matched-key coverage (`metadata.coverage`) and `--require-complete` rejects mismatched arms;
@@ -150,8 +151,12 @@ Daily sequence (after 13:30 IST):
 
 ```powershell
 .\.venv\Scripts\python.exe benchmarks\run_benchmark.py --status --repeats 1 --arms A,B,C,D --strong-model gemini-3.6-flash
-.\.venv\Scripts\python.exe benchmarks\run_benchmark.py --repeats 1 --arms A,B,C,D --strong-model gemini-3.6-flash   # stops by itself at the quota (exit 3)
+.\.venv\Scripts\python.exe benchmarks\run_benchmark.py --repeats 1 --arms A,B,C --strong-model gemini-3.6-flash --max-retries 1 --stop-on-5xx 2
 ```
+
+Use `--max-retries 1 --stop-on-5xx 2` on the `20/day` Free Tier so transient `503`/`504` high-demand
+spikes abort after at most 2 failed keys (~4 calls) instead of spending the whole daily allowance
+retrying one outage. The runner exits with code `3` when stopped on daily quota or upstream 5xx.
 
 When `--status` shows nothing left to run, run `analyze.py`, `make_charts.py` and `report.py`.
 `--status` reads `raw_runs.jsonl` only (no network) and prints done / error / pending keys per arm

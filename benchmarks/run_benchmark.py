@@ -9,6 +9,8 @@ failures and non-retryable 4xx errors are not re-run. ``--dry-run`` uses the off
 provider and never touches the network or the default ``artifacts/`` directory.
 A per-day quota 429 (``DailyQuotaExhausted``) is not retried and has no fallback. The key gets no
 row (it stays pending), the run flushes, prints how many keys are done and pending, and exits 3.
+Consecutive upstream 5xx/network errors can also stop early (``--stop-on-5xx``, exit 3), and
+``--max-retries`` bounds retries per failed request to conserve strict daily free-tier caps.
 ``--status`` prints done/error/pending per arm and the strong-model calls still needed (no network).
 
     python benchmarks/run_benchmark.py --dry-run --out <temp dir>
@@ -371,6 +373,8 @@ def run_benchmark(
     intervals: dict[str, float] | None = None,
     max_calls: int | None = None,
     stop_on_quota: int = 0,
+    stop_on_5xx: int = 0,
+    max_retries: int | None = None,
     sleep_between_keys: float = 0.0,
     config: RouterConfig | None = None,
     models: dict[str, str] | None = None,
@@ -421,7 +425,13 @@ def run_benchmark(
         stats["calls"] = len(paced.calls)
         return summarize_state(space, current, stats, max_calls, out_dir)
 
+    effective_config = (
+        config
+        if config is not None
+        else (RouterConfig(max_retries=max_retries) if max_retries is not None else None)
+    )
     consecutive_429 = 0
+    consecutive_5xx = 0
     for key in space:
         prompt_id, arm, repeat = key
         prompt = prompt_by_id[prompt_id]
@@ -439,7 +449,7 @@ def run_benchmark(
                 arm=arm,
                 validator=graders.structural_validator(prompt),
                 tracer=tracer,
-                config=config,
+                config=effective_config,
                 models=effective_models,
                 run_id=run_id,
                 prompt_id=prompt_id,
@@ -496,6 +506,20 @@ def run_benchmark(
             consecutive_429 = 0
         if stop_on_quota and consecutive_429 >= stop_on_quota:
             return finish("daily_quota")
+        has_5xx = any(
+            att.error is not None and (att.error.code is None or att.error.code >= 500)
+            for att in result.attempts
+        )
+        consecutive_5xx = consecutive_5xx + 1 if has_5xx else 0
+        if stop_on_5xx and consecutive_5xx >= stop_on_5xx:
+            finish("upstream_5xx")
+            stats["message"] = (
+                f"stopped after {consecutive_5xx} consecutive key(s) hitting upstream 5xx/network "
+                f"errors to protect daily quota; {stats['done']} keys done, "
+                f"{stats['remaining']} pending; rerun later"
+            )
+            log(stats["message"])
+            return stats
         if sleep_between_keys > 0:
             sleep(sleep_between_keys)
     return finish(None)
@@ -611,6 +635,20 @@ def parse_args(argv=None):
         help="abort after N consecutive keys that end in 429 after full backoff (0 disables)",
     )
     p.add_argument(
+        "--stop-on-5xx",
+        type=non_negative_int,
+        default=2,
+        metavar="N",
+        help="abort after N consecutive keys hit 5xx/network errors to protect quota (0 disables)",
+    )
+    p.add_argument(
+        "--max-retries",
+        type=non_negative_int,
+        default=4,
+        metavar="N",
+        help="retries per failed 429/5xx request (default 4; use e.g. 1 under daily free caps)",
+    )
+    p.add_argument(
         "--strong-model", default=None, help="strong model id (beats ROUTER_STRONG_MODEL)"
     )
     p.add_argument("--fast-model", default=None, help="fast model id (beats ROUTER_FAST_MODEL)")
@@ -649,7 +687,7 @@ def main(argv=None) -> int:
             return 2
         provider = FakeProvider(default=Response("dry-run", input_tokens=100, output_tokens=10))
         intervals = {}
-        config = RouterConfig(sleep=lambda _s: None)
+        config = RouterConfig(sleep=lambda _s: None, max_retries=args.max_retries)
     else:
         if not os.environ.get("GEMINI_API_KEY"):
             print(NO_KEY_MESSAGE, file=sys.stderr)
@@ -673,6 +711,8 @@ def main(argv=None) -> int:
             intervals=intervals,
             max_calls=args.max_calls,
             stop_on_quota=args.stop_on_daily_quota,
+            stop_on_5xx=args.stop_on_5xx,
+            max_retries=args.max_retries,
             sleep_between_keys=0.0 if args.dry_run else args.sleep_between_keys,
             config=config,
             models=names,
@@ -696,7 +736,7 @@ def main(argv=None) -> int:
     if stats["next_command"]:
         print(f"next: {stats['next_command']}")
     print(f"out={out} {json.dumps(stats)}")
-    return 3 if stats["stopped"] in ("daily_quota", "daily_quota_exhausted") else 0
+    return 3 if stats["stopped"] in ("daily_quota", "daily_quota_exhausted", "upstream_5xx") else 0
 
 
 if __name__ == "__main__":

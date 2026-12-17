@@ -126,7 +126,7 @@ def traced_call(
             span.set_attribute("gen_ai.response.finish_reasons", [resp.finish_reason])
         span.set_attribute("router.retry_count", stats["retries"])
         span.set_attribute("router.latency_ms", resp.latency_ms)
-        span.set_attribute("router.total_ms", (time.perf_counter() - total_start) * 1000)
+        span.set_attribute("router.total_ms", total_ms)
         span.set_attribute("router.cost_usd_estimated_promo", cost["promo"])
         span.set_attribute("router.cost_usd_estimated_standard", cost["standard"])
         span.set_attribute("router.status", "ok")

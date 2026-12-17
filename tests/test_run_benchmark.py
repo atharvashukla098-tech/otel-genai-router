@@ -207,7 +207,9 @@ def test_cli_rejects_unknown_arm(tmp_path):
     assert rb.main(["--dry-run", "--arms", "A,Z", "--out", str(tmp_path)]) == 2
 
 
-@pytest.mark.parametrize("flag", ["--max-calls", "--stop-on-daily-quota"])
+@pytest.mark.parametrize(
+    "flag", ["--max-calls", "--stop-on-daily-quota", "--stop-on-5xx", "--max-retries"]
+)
 def test_cli_flags_exist(flag):
     assert rb.parse_args([flag, "5"])
 
@@ -487,6 +489,8 @@ def test_strong_and_fast_model_flags_override_env_and_reach_rows(monkeypatch, tm
         ["--min-interval-strong", "nan"],
         ["--sleep-between-keys", "inf"],
         ["--stop-on-daily-quota", "-1"],
+        ["--stop-on-5xx", "-1"],
+        ["--max-retries", "-1"],
     ],
 )
 def test_cli_validation_rejects_bad_flags(tmp_path, bad_args):
@@ -515,3 +519,70 @@ def test_resume_rejects_changed_model_fingerprint(tmp_path):
         ]
     )
     assert rc == 2
+
+
+def test_max_retries_limits_provider_calls(monkeypatch, tmp_path):
+    monkeypatch.setattr(rb, "RouterConfig", lambda **kw: RouterConfig(sleep=lambda _s: None, **kw))
+    provider = FakeProvider([ProviderError(503, "busy"), Response("billing", 10, 5)])
+    stats = rb.run_benchmark(
+        CLS01,
+        provider,
+        tmp_path,
+        arms=["A"],
+        repeats=1,
+        max_retries=0,
+        models=MODELS,
+        log=lambda _m: None,
+    )
+    assert stats["calls"] == 1
+    assert read_rows(tmp_path)[0]["error_code"] == 503
+
+
+def test_stop_on_5xx_aborts_early_and_detects_arm_b_fallback(tmp_path):
+    reasoning = [p for p in PROMPTS if p["task_type"] == "reasoning"][:5]
+    provider = FakeProvider(
+        [
+            ProviderError(503, "busy"),
+            Response("fallback", 1, 1),
+            ProviderError(503, "busy"),
+            Response("fallback", 1, 1),
+            Response("unused", 1, 1),
+        ]
+    )
+    stats = rb.run_benchmark(
+        reasoning,
+        provider,
+        tmp_path,
+        arms=["B"],
+        repeats=1,
+        stop_on_5xx=2,
+        config=NO_RETRY,
+        models=MODELS,
+        log=lambda _m: None,
+    )
+    assert stats["stopped"] == "upstream_5xx"
+    assert stats["keys_run"] == 2
+    assert stats["remaining"] == 3
+    assert "upstream 5xx/network" in stats["message"]
+
+
+def test_cli_exits_3_on_upstream_5xx_and_conserves_retries(monkeypatch, tmp_path, capsys):
+    provider = FakeProvider([ProviderError(503, "busy")] * 10)
+    monkeypatch.setattr(rb, "FakeProvider", lambda default=None: provider)
+    argv = [
+        "--dry-run",
+        "--out",
+        str(tmp_path),
+        "--repeats",
+        "1",
+        "--arms",
+        "A",
+        "--max-retries",
+        "1",
+        "--stop-on-5xx",
+        "2",
+    ]
+    assert rb.main(argv) == 3
+    assert len(provider.calls) == 4  # 2 keys x (1 initial + 1 retry)
+    assert len(read_rows(tmp_path)) == 2
+    assert "stopped=upstream_5xx" in capsys.readouterr().out
