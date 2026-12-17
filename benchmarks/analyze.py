@@ -10,10 +10,12 @@ Definitions
   attempt; backoff sleeps and pacing waits excluded). Percentiles use linear interpolation
   between order statistics (the same as numpy's default).
 - Costs are estimated at published list prices (see ``metadata.prices``) from token counts,
-  summed over all rows, so escalations and fallbacks are included.
+  summed over the latest attempt of each key plus any successful (``status == "ok"``) calls from
+  superseded prior attempts, so escalations, fallbacks, and partial-retry spend are included.
 - Resume re-runs keys whose last attempt ended in a retryable error and appends rows with a
-  higher ``attempt`` number. Superseded attempts stay in ``raw_runs.jsonl`` but are excluded from
-  totals; their count is reported (``counts.superseded_error_rows``, ``counts.reattempted_keys``).
+  higher ``attempt`` number. Superseded error attempts stay in ``raw_runs.jsonl`` and are excluded
+  from pass/latency totals (reported via ``counts.superseded_error_rows``,
+  ``counts.superseded_ok_rows``, ``counts.reattempted_keys``).
 
     python benchmarks/analyze.py --raw artifacts/raw_runs.jsonl --out artifacts/summary.json
 """
@@ -135,6 +137,9 @@ def group_keys(rows: list[dict]) -> tuple[dict[tuple, list[dict]], dict[tuple, d
             "superseded_error_rows": sum(
                 1 for r in group if r.get("attempt", 1) < latest and r["status"] == "error"
             ),
+            "superseded_ok_rows": [
+                r for r in group if r.get("attempt", 1) < latest and r["status"] == "ok"
+            ],
         }
     return keys, info
 
@@ -149,8 +154,10 @@ def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
     ``info`` is an optional parallel list of per-key dicts from ``group_keys``.
     """
     if info is None:
-        info = [{"attempts": 1, "superseded_error_rows": 0}] * len(keys)
+        info = [{"attempts": 1, "superseded_error_rows": 0, "superseded_ok_rows": []}] * len(keys)
     rows = [r for group in keys for r in group]
+    prior_ok_rows = [r for i in info for r in i.get("superseded_ok_rows", ())]
+    billed_rows = [*rows, *prior_ok_rows]
     finals = [group[-1] for group in keys]
     passes = sum(
         1
@@ -169,17 +176,17 @@ def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
         for group in keys
         if group and all(r.get("total_latency_ms") is not None for r in group)
     ]
-    promo = _sum(rows, "cost_usd_est_promo")
-    standard = _sum(rows, "cost_usd_est_standard")
+    promo = _sum(billed_rows, "cost_usd_est_promo")
+    standard = _sum(billed_rows, "cost_usd_est_standard")
     return {
         "keys": n,
         "passes": passes,
         "pass_rate": passes / n if n else None,
         "wilson95": list(interval) if interval else None,
         "tokens": {
-            "input": int(_sum(rows, "input_tokens")),
-            "output": int(_sum(rows, "output_tokens")),
-            "reasoning": int(_sum(rows, "reasoning_tokens")),
+            "input": int(_sum(billed_rows, "input_tokens")),
+            "output": int(_sum(billed_rows, "output_tokens")),
+            "reasoning": int(_sum(billed_rows, "reasoning_tokens")),
         },
         "cost_usd_est": {
             "promo": {"total": promo, "per_key": promo / n if n else None},
@@ -218,6 +225,7 @@ def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
             ),
             "reattempted_keys": sum(1 for i in info if i["attempts"] > 1),
             "superseded_error_rows": sum(i["superseded_error_rows"] for i in info),
+            "superseded_ok_rows": len(prior_ok_rows),
         },
     }
 
@@ -326,7 +334,13 @@ def summarize(
     row_hashes = sorted({r["prompts_sha256"] for r in rows if r.get("prompts_sha256")})
     if len(row_hashes) > 1:
         raise ValueError(f"raw rows mix prompt hashes {row_hashes}; refusing to summarize")
-    row_fps = sorted({r["config_fingerprint"] for r in rows if r.get("config_fingerprint")})
+    row_fps = sorted(
+        {
+            r["config_fingerprint"]
+            for r in rows
+            if r.get("config_fingerprint") and r.get("status") != "error"
+        }
+    )
     if len(row_fps) > 1:
         raise ValueError(f"raw rows mix config fingerprints {row_fps}; refusing to summarize")
     keys, info = group_keys(rows)

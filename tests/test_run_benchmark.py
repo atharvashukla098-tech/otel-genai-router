@@ -627,3 +627,33 @@ def test_cli_and_runner_refuse_dry_run_under_artifacts_subdir():
             CLS01, fake(), nested, arms=["C"], repeats=1, config=NO_SLEEP, models=MODELS
         )
     assert not nested.exists()
+
+
+def test_provider_requests_logs_transient_errors_and_daily_quota(tmp_path):
+    provider = FakeProvider(
+        [
+            ProviderError(503, "busy"),
+            Response("billing", 100, 10),
+            DailyQuotaExhausted(429, "PerDay", model=STRONG_MODEL),
+        ]
+    )
+    stats = rb.run_benchmark(
+        PROMPTS[:2],
+        provider,
+        tmp_path,
+        arms=["A"],
+        repeats=1,
+        config=NO_SLEEP,
+        models=MODELS,
+        log=lambda _m: None,
+    )
+    assert stats["stopped"] == "daily_quota_exhausted"
+    req_rows = [
+        json.loads(line)
+        for line in (tmp_path / "provider_requests.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(req_rows) == 3
+    assert [r["status"] for r in req_rows] == ["error", "ok", "error"]
+    assert [r["error_code"] for r in req_rows] == [503, None, 429]
+    assert [r["request_index"] for r in req_rows] == [0, 1, 0]
+    assert [r["prompt_id"] for r in req_rows] == ["cls-01", "cls-01", "cls-02"]

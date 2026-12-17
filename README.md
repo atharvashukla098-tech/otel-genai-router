@@ -212,10 +212,8 @@ checks). No model grades another model. Output format is strict: extra prose fai
 
 ## What is recorded
 
-- `artifacts/raw_runs.jsonl`: one row per provider call, including errors and 429 counts, `attempt`,
-  `thinking_level` (null for A, B, C), `trace_id`, `run_type` (`live` vs `synthetic`), `fixture`,
-  `prompts_sha256`, `config_fingerprint`, last-request `latency_ms`, and `total_latency_ms`
-  (covering retries/backoff when recorded). Failed calls count as failures in pass rate.
+- `artifacts/raw_runs.jsonl`: one row per routed attempt (initial call, plus a second row when arm B escalates or falls back), summarizing internal retries via `retries`, `http_429_count`, `thinking_level` (null for A, B, C), `trace_id`, `run_type` (`live` vs `synthetic`), `fixture`, `prompts_sha256`, `config_fingerprint`, last-request `latency_ms`, and `total_latency_ms` (including retries/backoff when recorded). Failed final attempts count as failures in pass rate.
+- `artifacts/provider_requests.jsonl`: one row per individual provider HTTP request, including transient `429`/`5xx` requests that later succeeded on retry (`status`, `error_type`, `error_code`, `latency_ms`, `request_index`).
 - `artifacts/traces.jsonl`: one OpenTelemetry span per logical call (`router.run_id`,
   `router.prompt_id`, `router.repeat` correlate back to `raw_runs.jsonl`; prompt/response text omitted).
   `router.latency_ms` records last-request provider call time (excluding benchmark pacing waits), while

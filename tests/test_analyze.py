@@ -228,3 +228,53 @@ def test_incomplete_attempt_final_false_never_counts_as_pass():
     summary = analyze.summarize([row])
     assert summary["arms"]["B"]["passes"] == 0
     assert summary["arms"]["B"]["counts"]["failed_keys"] == 1
+
+
+def test_superseded_ok_rows_count_toward_tokens_and_cost():
+    prior_fast = dict(
+        _row("B", None, 1),
+        attempt=1,
+        attempt_index=0,
+        tier="fast",
+        model="gemini-3.5-flash-lite",
+        input_tokens=40,
+        output_tokens=10,
+        reasoning_tokens=0,
+        cost_usd_est_promo=0.0001,
+        cost_usd_est_standard=0.0001,
+        grader_pass=False,
+    )
+    prior_err = dict(
+        _row("B", None, 1),
+        attempt=1,
+        attempt_index=1,
+        model="gemini-3.8-flash",
+        status="error",
+        error_code=503,
+        error_type="503",
+        input_tokens=None,
+        output_tokens=None,
+        reasoning_tokens=None,
+        cost_usd_est_promo=None,
+        cost_usd_est_standard=None,
+        grader_pass=None,
+    )
+    final_ok = dict(
+        _row("B", None, 1),
+        attempt=2,
+        attempt_index=0,
+        tier="strong",
+        model="gemini-3.8-flash",
+        input_tokens=50,
+        output_tokens=20,
+        reasoning_tokens=5,
+        cost_usd_est_promo=0.0005,
+        cost_usd_est_standard=0.0010,
+    )
+    arm = analyze.summarize([prior_fast, prior_err, final_ok])["arms"]["B"]
+    assert arm["keys"] == 1 and arm["passes"] == 1 and arm["counts"]["rows"] == 1
+    assert arm["counts"]["superseded_ok_rows"] == 1
+    assert arm["counts"]["superseded_error_rows"] == 1
+    assert arm["tokens"] == {"input": 90, "output": 30, "reasoning": 5}
+    assert arm["cost_usd_est"]["promo"]["total"] == pytest.approx(0.0006)
+    assert arm["cost_usd_est"]["standard"]["total"] == pytest.approx(0.0011)

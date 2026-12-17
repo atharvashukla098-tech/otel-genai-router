@@ -128,7 +128,7 @@ RSN_BUSINESS_DAYS = business_days(
 
 
 def exact_label(row: dict, text: str) -> bool:
-    return (text or "").strip().lower() == EXPECTED_LABEL[row["id"]]
+    return clean(text).lower() == EXPECTED_LABEL[row["id"]]
 
 
 def json_fields(row: dict, text: str) -> bool:
@@ -214,7 +214,7 @@ def structural_validator(row: dict):
     """Router rule 4 check built only from the prompt row (labels or schema), never the key."""
     if row["task_type"] == "classification":
         labels = {label.lower() for label in row["labels"]}
-        return lambda text: (text or "").strip().lower() in labels
+        return lambda text: clean(text).lower() in labels
     if row["task_type"] == "extraction":
 
         def valid(text: str) -> bool:

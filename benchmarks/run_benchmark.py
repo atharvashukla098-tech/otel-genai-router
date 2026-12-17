@@ -33,7 +33,7 @@ from pathlib import Path
 
 import graders
 from otel_genai_router.exporters import setup_tracing
-from otel_genai_router.providers.base import DailyQuotaExhausted, Response
+from otel_genai_router.providers.base import DailyQuotaExhausted, ProviderError, Response
 from otel_genai_router.providers.fake import FakeProvider
 from otel_genai_router.router import (
     ARMS,
@@ -113,14 +113,31 @@ class PacedRecordingProvider:
         self._last_start[model] = self.clock()
         start = time.perf_counter()
         ok = False
+        error_code = None
+        error_type = None
         try:
             response = self.inner.generate(model, prompt, **kwargs)
             ok = True
             return response
+        except BaseException as exc:
+            if isinstance(exc, ProviderError):
+                error_code = exc.code
+                error_type = str(exc.code) if exc.code is not None else "network"
+            else:
+                error_type = type(exc).__name__
+            raise
         finally:
             req_ms = (time.perf_counter() - start) * 1000
             self.last_request_ms = req_ms
-            self.calls.append({"latency_ms": req_ms, "ok": ok})
+            self.calls.append(
+                {
+                    "model": model,
+                    "latency_ms": req_ms,
+                    "ok": ok,
+                    "error_type": error_type,
+                    "error_code": error_code,
+                }
+            )
 
 
 def repair_jsonl_tail(raw_path: Path) -> bool:
@@ -218,7 +235,7 @@ def validate_experiment_dir(
                         "use a separate --out directory"
                     )
                 row_fp = row.get("config_fingerprint")
-                if row_fp and row_fp != fingerprint:
+                if row_fp and row.get("status") != "error" and row_fp != fingerprint:
                     raise ValueError(
                         f"raw_runs.jsonl in {out_dir} has config fingerprint {row_fp!r} != "
                         f"{fingerprint!r}; use a separate --out directory"
@@ -337,6 +354,71 @@ def build_rows(
     return rows
 
 
+def build_request_rows(
+    run_id: str,
+    prompt: dict,
+    arm: str,
+    repeat: int,
+    result,
+    call_log: list,
+    attempt: int = 1,
+    *,
+    is_fixture: bool = False,
+) -> list:
+    """Return one row per individual provider request, including transient retries."""
+    rows, cursor = [], 0
+    ts = datetime.now(UTC).isoformat(timespec="seconds")
+    attempts = result.attempts if result is not None else []
+    for index, att in enumerate(attempts):
+        chunk = call_log[cursor : cursor + att.retries + 1]
+        cursor += att.retries + 1
+        for req_index, call in enumerate(chunk):
+            rows.append(
+                {
+                    "run_id": run_id,
+                    "ts_utc": ts,
+                    "prompt_id": prompt["id"],
+                    "task_type": prompt["task_type"],
+                    "arm": arm,
+                    "repeat": repeat,
+                    "attempt": attempt,
+                    "attempt_index": index,
+                    "request_index": req_index,
+                    "model": call.get("model") or att.model,
+                    "tier": att.tier,
+                    "status": "ok" if call["ok"] else "error",
+                    "error_type": call.get("error_type"),
+                    "error_code": call.get("error_code"),
+                    "latency_ms": call["latency_ms"],
+                    "run_type": "synthetic" if is_fixture else "live",
+                    "fixture": is_fixture,
+                }
+            )
+    for extra_index, call in enumerate(call_log[cursor:]):
+        rows.append(
+            {
+                "run_id": run_id,
+                "ts_utc": ts,
+                "prompt_id": prompt["id"],
+                "task_type": prompt["task_type"],
+                "arm": arm,
+                "repeat": repeat,
+                "attempt": attempt,
+                "attempt_index": len(attempts),
+                "request_index": extra_index,
+                "model": call.get("model"),
+                "tier": None,
+                "status": "ok" if call["ok"] else "error",
+                "error_type": call.get("error_type"),
+                "error_code": call.get("error_code"),
+                "latency_ms": call["latency_ms"],
+                "run_type": "synthetic" if is_fixture else "live",
+                "fixture": is_fixture,
+            }
+        )
+    return rows
+
+
 def _key_space(prompts, arms, repeats):
     return [
         (p["id"], arm, repeat) for repeat in range(1, repeats + 1) for p in prompts for arm in arms
@@ -403,7 +485,9 @@ def run_benchmark(
         raise ValueError("refusing to write synthetic dry-run outputs inside artifacts/")
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_path = out_dir / "raw_runs.jsonl"
+    requests_path = out_dir / "provider_requests.jsonl"
     repair_jsonl_tail(raw_path)
+    repair_jsonl_tail(requests_path)
     effective_models = models or models_from_env()
     effective_sha = prompts_sha256 or graders.prompts_sha256()
     fingerprint = experiment_fingerprint(effective_sha, effective_models)
@@ -455,6 +539,7 @@ def run_benchmark(
         if max_calls is not None and len(paced.calls) >= max_calls:
             return finish("max_calls")
         before = len(paced.calls)
+        run_attempt = state[key]["attempt"] + 1 if key in state else 1
         try:
             result = run_router(
                 paced,
@@ -470,6 +555,20 @@ def run_benchmark(
                 repeat=repeat,
             )
         except DailyQuotaExhausted as exc:
+            req_rows = build_request_rows(
+                run_id,
+                prompt,
+                arm,
+                repeat,
+                None,
+                paced.calls[before:],
+                run_attempt,
+                is_fixture=is_fixture,
+            )
+            if req_rows:
+                with requests_path.open("a", encoding="utf-8", newline="\n") as rfh:
+                    rfh.write("".join(json.dumps(r) + "\n" for r in req_rows))
+                    rfh.flush()
             # No row for this key: it stays pending for the next day.
             stats["quota_model"] = exc.model
             stats["quota_retry_delay"] = exc.retry_delay
@@ -480,7 +579,6 @@ def run_benchmark(
             )
             log(stats["message"])
             return stats
-        run_attempt = state[key]["attempt"] + 1 if key in state else 1
         if key in state:
             stats["keys_retried"] += 1
         rows = build_rows(
@@ -495,9 +593,22 @@ def run_benchmark(
             prompts_sha=effective_sha,
             fingerprint=fingerprint,
         )
+        req_rows = build_request_rows(
+            run_id,
+            prompt,
+            arm,
+            repeat,
+            result,
+            paced.calls[before:],
+            run_attempt,
+            is_fixture=is_fixture,
+        )
         with raw_path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write("".join(json.dumps(r) + "\n" for r in rows))
             fh.flush()
+        with requests_path.open("a", encoding="utf-8", newline="\n") as rfh:
+            rfh.write("".join(json.dumps(r) + "\n" for r in req_rows))
+            rfh.flush()
         final_row = rows[-1]
         current[key] = {
             "attempt": run_attempt,

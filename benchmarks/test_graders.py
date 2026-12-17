@@ -210,11 +210,19 @@ def test_extraction_schemas_are_valid_and_accept_good_outputs():
 def test_structural_validator_uses_only_labels_and_schema():
     cls = graders.structural_validator(ROWS["cls-08"])
     assert cls("spam") and cls(" Not-Spam\n") and not cls("not spam") and not cls("")
+    assert cls("```\nnot-spam\n```") and cls("```text\nspam\n```")
+    assert not cls("```\nnot-spam\n```\nextra")
     ext = graders.structural_validator(ROWS["ext-05"])
     # Structurally valid but wrong answer: the router must not know it is wrong.
     assert ext('{"name": "x", "servings": 1, "prep_minutes": 1}')
     assert not ext("") and not ext("{}") and not ext("not json")
     assert graders.structural_validator(ROWS["rsn-01"]) is None
+
+
+def test_fenced_classification_passes_grader():
+    assert graders.grade(ROWS["cls-01"], "```\nbilling\n```") is True
+    assert graders.grade(ROWS["cls-01"], "```text\nBilling\n```") is True
+    assert graders.grade(ROWS["cls-01"], "```\nbilling\n```\nextra") is False
 
 
 # --- independent cross-checks of the reasoning answers ----------------------------------------
