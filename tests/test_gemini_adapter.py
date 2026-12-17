@@ -82,6 +82,7 @@ def test_provider_error_retryable_rules():
     assert ProviderError(429).retryable
     assert ProviderError(503).retryable
     assert ProviderError(None, "net").retryable
+    assert not ProviderError(None, "sdk bug", retryable=False).retryable
     assert not ProviderError(400).retryable
 
 
@@ -95,9 +96,19 @@ def test_fake_provider_script_and_default():
 
 
 def test_transport_error_maps_to_retryable_provider_error():
+    httpx2 = pytest.importorskip("httpx2")
+
     with pytest.raises(ProviderError) as info:
         GeminiProvider(stub_client(TimeoutError("read timed out"))).generate("m", "p")
     assert info.value.code is None and info.value.retryable
+    with pytest.raises(ProviderError) as info2:
+        GeminiProvider(stub_client(httpx2.ReadTimeout("socket timeout"))).generate("m", "p")
+    assert info2.value.code is None and info2.value.retryable
+
+
+def test_unexpected_sdk_exception_propagates_without_retry():
+    with pytest.raises(TypeError, match="unexpected kwarg"):
+        GeminiProvider(stub_client(TypeError("unexpected kwarg"))).generate("m", "p")
 
 
 DAILY_429 = (

@@ -586,3 +586,44 @@ def test_cli_exits_3_on_upstream_5xx_and_conserves_retries(monkeypatch, tmp_path
     assert len(provider.calls) == 4  # 2 keys x (1 initial + 1 retry)
     assert len(read_rows(tmp_path)) == 2
     assert "stopped=upstream_5xx" in capsys.readouterr().out
+
+
+def test_truncated_arm_b_escalation_is_retried_on_resume(tmp_path):
+    first = FakeProvider([Response("not a label", 10, 2), Response("billing", 10, 2)])
+    rb.run_benchmark(
+        CLS01, first, tmp_path, arms=["B"], repeats=1, config=NO_SLEEP, models=MODELS,
+        log=lambda _m: None,
+    )  # fmt: skip
+    raw_path = tmp_path / "raw_runs.jsonl"
+    lines = raw_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[0])["attempt_final"] is False
+    assert json.loads(lines[1])["attempt_final"] is True
+    # Simulate a crash that persisted row 0 cleanly and truncated row 1 mid-line.
+    raw_path.write_text(lines[0] + "\n" + lines[1][:30], encoding="utf-8")
+    rb.repair_jsonl_tail(raw_path)
+    state = rb.load_key_state(raw_path)
+    assert state[("cls-01", "B", 1)]["final_status"] == "incomplete"
+    assert ("cls-01", "B", 1) not in rb.load_done_keys(raw_path)
+
+    second = FakeProvider([Response("not a label", 10, 2), Response("billing", 10, 2)])
+    stats = rb.run_benchmark(
+        CLS01, second, tmp_path, arms=["B"], repeats=1, config=NO_SLEEP, models=MODELS,
+        log=lambda _m: None,
+    )  # fmt: skip
+    assert stats["keys_retried"] == 1 and stats["done"] == 1
+    rows = read_rows(tmp_path)
+    assert len(rows) == 3
+    assert rows[-1]["attempt"] == 2 and rows[-1]["grader_pass"] is True
+    assert rows[-1]["attempt_final"] is True
+
+
+def test_cli_and_runner_refuse_dry_run_under_artifacts_subdir():
+    nested = rb.DEFAULT_OUT / "dry_run_test_nested"
+    assert rb.main(["--dry-run", "--out", str(nested)]) == 2
+    assert not nested.exists()
+    with pytest.raises(ValueError, match="artifacts"):
+        rb.run_benchmark(
+            CLS01, fake(), nested, arms=["C"], repeats=1, config=NO_SLEEP, models=MODELS
+        )
+    assert not nested.exists()

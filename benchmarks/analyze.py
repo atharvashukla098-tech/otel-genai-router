@@ -152,7 +152,11 @@ def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
         info = [{"attempts": 1, "superseded_error_rows": 0}] * len(keys)
     rows = [r for group in keys for r in group]
     finals = [group[-1] for group in keys]
-    passes = sum(1 for f in finals if f["status"] == "ok" and f["grader_pass"] is True)
+    passes = sum(
+        1
+        for f in finals
+        if f["status"] == "ok" and f.get("attempt_final", True) is True and f["grader_pass"] is True
+    )
     n = len(keys)
     interval = wilson(passes, n)
     latencies = [
@@ -209,7 +213,9 @@ def stats_for(keys: list[list[dict]], info: list[dict] | None = None) -> dict:
             "http_429": int(_sum(rows, "http_429_count")),
             "retries": int(_sum(rows, "retries")),
             "error_rows": sum(1 for r in rows if r["status"] == "error"),
-            "failed_keys": sum(1 for f in finals if f["status"] == "error"),
+            "failed_keys": sum(
+                1 for f in finals if f["status"] == "error" or f.get("attempt_final") is False
+            ),
             "reattempted_keys": sum(1 for i in info if i["attempts"] > 1),
             "superseded_error_rows": sum(i["superseded_error_rows"] for i in info),
         },

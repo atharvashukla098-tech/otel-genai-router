@@ -59,6 +59,7 @@ ROW_FIELDS = (
     "repeat",
     "attempt",
     "attempt_index",
+    "attempt_final",
     "model",
     "route",
     "tier",
@@ -251,7 +252,9 @@ def load_key_state(raw_path: Path) -> dict[tuple[str, str, int], dict]:
     return {
         key: {
             "attempt": attempt,
-            "final_status": row.get("status"),
+            "final_status": (
+                "incomplete" if row.get("attempt_final") is False else row.get("status")
+            ),
             "final_error_code": row.get("error_code"),
         }
         for key, (attempt, _index, row) in best.items()
@@ -259,7 +262,9 @@ def load_key_state(raw_path: Path) -> dict[tuple[str, str, int], dict]:
 
 
 def is_retryable_state(state: dict) -> bool:
-    """A key is re-run when its latest attempt ended in a transport, 429 or 5xx error."""
+    """A key is re-run when its latest attempt is incomplete or ended in transport/429/5xx."""
+    if state["final_status"] == "incomplete":
+        return True
     if state["final_status"] != "error":
         return False
     code = state["final_error_code"]
@@ -299,6 +304,7 @@ def build_rows(
                 "repeat": repeat,
                 "attempt": attempt,
                 "attempt_index": index,
+                "attempt_final": index == len(result.attempts) - 1,
                 "model": att.model,
                 "route": att.route,
                 "tier": att.tier,
@@ -363,6 +369,12 @@ def summarize_state(space, current, stats, max_calls, out_dir) -> dict:
     return stats
 
 
+def _inside(path: Path, parent: Path) -> bool:
+    resolved = path.resolve()
+    base = parent.resolve()
+    return resolved == base or base in resolved.parents
+
+
 def run_benchmark(
     prompts: list[dict],
     provider,
@@ -386,12 +398,14 @@ def run_benchmark(
 ) -> dict:
     """Run all missing (prompt, arm, repeat) keys; return a stats dict with an end summary."""
     out_dir = Path(out_dir)
+    is_fixture = bool(isinstance(provider, FakeProvider) if fixture is None else fixture)
+    if is_fixture and _inside(out_dir, DEFAULT_OUT):
+        raise ValueError("refusing to write synthetic dry-run outputs inside artifacts/")
     out_dir.mkdir(parents=True, exist_ok=True)
     raw_path = out_dir / "raw_runs.jsonl"
     repair_jsonl_tail(raw_path)
     effective_models = models or models_from_env()
     effective_sha = prompts_sha256 or graders.prompts_sha256()
-    is_fixture = bool(isinstance(provider, FakeProvider) if fixture is None else fixture)
     fingerprint = experiment_fingerprint(effective_sha, effective_models)
     validate_experiment_dir(
         out_dir,
@@ -682,7 +696,7 @@ def main(argv=None) -> int:
         return 0
     if args.dry_run:
         out = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="otel_dry_"))
-        if out.resolve() == DEFAULT_OUT.resolve():
+        if _inside(out, DEFAULT_OUT):
             print("--dry-run must not write into artifacts/; choose another --out", file=sys.stderr)
             return 2
         provider = FakeProvider(default=Response("dry-run", input_tokens=100, output_tokens=10))

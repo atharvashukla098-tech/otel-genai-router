@@ -220,3 +220,11 @@ def test_synthetic_run_type_marked_fixture():
     row = _row("A", None, 1)
     row["run_type"] = "synthetic"
     assert analyze.summarize([row])["metadata"]["fixture"] is True
+
+
+def test_incomplete_attempt_final_false_never_counts_as_pass():
+    row = _row("B", None, 1)
+    row["attempt_final"] = False
+    summary = analyze.summarize([row])
+    assert summary["arms"]["B"]["passes"] == 0
+    assert summary["arms"]["B"]["counts"]["failed_keys"] == 1

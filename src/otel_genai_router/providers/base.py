@@ -9,14 +9,17 @@ from typing import Protocol
 class ProviderError(Exception):
     """A failed provider call. ``code`` is the HTTP status when known."""
 
-    def __init__(self, code: int | None, message: str = ""):
+    def __init__(self, code: int | None, message: str = "", *, retryable: bool | None = None):
         super().__init__(f"{code}: {message}" if code is not None else message)
         self.code = code
         self.message = message
+        self._retryable = retryable
 
     @property
     def retryable(self) -> bool:
-        """Rate limits and server errors are retryable; other 4xx are not."""
+        """Rate limits, server errors and unknown-code transport errors are retryable."""
+        if self._retryable is not None:
+            return self._retryable
         return self.code is None or self.code == 429 or self.code >= 500
 
 

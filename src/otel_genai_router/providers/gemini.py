@@ -10,10 +10,36 @@ Token accounting (not confirmed against an official page; ``smoke`` prints the r
 
 from __future__ import annotations
 
+import http.client
+import importlib
 import os
 import re
 
 from otel_genai_router.providers.base import DailyQuotaExhausted, ProviderError, Response
+
+
+def _transport_error_types() -> tuple[type[BaseException], ...]:
+    """Return stdlib and installed HTTP-client transport exception classes."""
+    classes: list[type[BaseException]] = [OSError, http.client.HTTPException]
+    optional = (
+        ("httpx", "TransportError"),
+        ("httpx2", "TransportError"),
+        ("requests.exceptions", "RequestException"),
+        ("urllib3.exceptions", "HTTPError"),
+        ("google.auth.exceptions", "TransportError"),
+    )
+    for mod_name, attr in optional:
+        try:
+            mod = importlib.import_module(mod_name)
+        except ImportError:
+            continue
+        cls = getattr(mod, attr, None)
+        if isinstance(cls, type) and issubclass(cls, BaseException):
+            classes.append(cls)
+    return tuple(classes)
+
+
+_TRANSPORT_ERRORS = _transport_error_types()
 
 USAGE_FIELDS = (
     "prompt_token_count",
@@ -93,8 +119,8 @@ class GeminiProvider:
             if daily is not None:
                 raise daily from exc
             raise ProviderError(code, str(exc)) from exc
-        except Exception as exc:  # timeouts, SSL and HTTP-client errors; recorded, not fatal
-            raise ProviderError(None, f"{type(exc).__name__}: {exc}") from exc
+        except _TRANSPORT_ERRORS as exc:
+            raise ProviderError(None, f"{type(exc).__name__}: {exc}", retryable=True) from exc
         in_tok, out_tok, reasoning, raw = map_usage(getattr(resp, "usage_metadata", None))
         finish = None
         candidates = getattr(resp, "candidates", None)
