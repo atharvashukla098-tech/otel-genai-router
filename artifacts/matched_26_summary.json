@@ -33,7 +33,7 @@
       "first": "2026-12-15T22:21:17+00:00",
       "last": "2026-12-19T11:24:08+00:00"
     },
-    "git_commit": "e379a911810b7dd9812bb4cfce943f14007a54cc",
+    "git_commit": "8e9555fe51d02ab67dda3c5468a9b9ac9d955c21",
     "git_dirty": true,
     "prompts_sha256": "7af608736268e55bb2ef3578e14907550da37dbef36365448f4e05c90516b81a",
     "router_rule_version": "v1",

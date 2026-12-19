@@ -22,7 +22,7 @@
 
 ## Metadata
 
-- git commit: e379a911810b7dd9812bb4cfce943f14007a54cc
+- git commit: 8e9555fe51d02ab67dda3c5468a9b9ac9d955c21
 - git dirty: True
 - prompts sha256: 7af608736268e55bb2ef3578e14907550da37dbef36365448f4e05c90516b81a
 - models: gemini-3.5-flash-lite, gemini-3.6-flash
