@@ -1,0 +1,830 @@
+{
+  "metadata": {
+    "fixture": false,
+    "python": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "otel_genai_router_version": "0.1.0",
+    "environment_packages": {
+      "opentelemetry-semantic-conventions": "0.67b1",
+      "pytest": "9.2.0",
+      "ruff": "0.17.7"
+    },
+    "constraints_sha256": "83501c4b441c14d3612380cde0a917338a483bc068b70599dd287ab91f6254d2",
+    "packages": {
+      "google-genai": "3.9.0",
+      "opentelemetry-api": "1.46.1",
+      "opentelemetry-sdk": "1.46.1",
+      "jsonschema": "4.26.0",
+      "matplotlib": "3.11.2"
+    },
+    "models": [
+      "gemini-3.5-flash-lite",
+      "gemini-3.6-flash"
+    ],
+    "models_by_tier": {
+      "fast": [
+        "gemini-3.5-flash-lite"
+      ],
+      "strong": [
+        "gemini-3.6-flash"
+      ]
+    },
+    "run_date_utc": {
+      "first": "2026-12-15T22:21:17+00:00",
+      "last": "2026-12-19T11:24:08+00:00"
+    },
+    "git_commit": "e379a911810b7dd9812bb4cfce943f14007a54cc",
+    "git_dirty": true,
+    "prompts_sha256": "7af608736268e55bb2ef3578e14907550da37dbef36365448f4e05c90516b81a",
+    "router_rule_version": "v1",
+    "latency_definition": "latency_ms per key: sum of the last-request provider call duration of each attempt row (excludes pacing and prior retry/backoff sleeps); latency_total_ms covers retries/backoff when recorded; OTel span duration covers retries, backoff sleeps, and wrapper waits.",
+    "cost_note": "Estimated at published API list price from token counts; not a billed amount.",
+    "prices": {
+      "gemini-3.5-flash-lite": {
+        "promo": {
+          "input_per_m": 0.3,
+          "output_per_m": 2.5,
+          "source_url": "https://aistudio.google.com/docs/pricing.md",
+          "retrieved": "2026-12-16",
+          "verified_official": true,
+          "note": "Official AI Studio / Gemini API Paid Tier ($0.30 in / $2.50 out; Free Tier: Free of charge)."
+        },
+        "standard": {
+          "input_per_m": 0.3,
+          "output_per_m": 2.5,
+          "source_url": "https://aistudio.google.com/docs/pricing.md",
+          "retrieved": "2026-12-16",
+          "verified_official": true,
+          "note": "Official AI Studio / Gemini API Paid Tier ($0.30 in / $2.50 out; Free Tier: Free of charge)."
+        }
+      },
+      "gemini-3.8-flash": {
+        "promo": {
+          "input_per_m": 0.75,
+          "output_per_m": 3.75,
+          "source_url": "https://aistudio.google.com/docs/pricing.md",
+          "retrieved": "2026-12-16",
+          "verified_official": true,
+          "note": "Official promotional price through 2026-12-31 (Free Tier: Free of charge)."
+        },
+        "standard": {
+          "input_per_m": 1.5,
+          "output_per_m": 7.5,
+          "source_url": "https://aistudio.google.com/docs/pricing.md",
+          "retrieved": "2026-12-16",
+          "verified_official": true,
+          "note": "Official standard price starting 2027-01-01 (Free Tier: Free of charge)."
+        }
+      },
+      "gemini-3.6-flash": {
+        "promo": {
+          "input_per_m": 0.75,
+          "output_per_m": 3.75,
+          "source_url": "https://aistudio.google.com/docs/pricing.md",
+          "retrieved": "2026-12-16",
+          "verified_official": true,
+          "note": "Official promotional price through 2026-12-31 (Free Tier: Free of charge)."
+        },
+        "standard": {
+          "input_per_m": 1.5,
+          "output_per_m": 7.5,
+          "source_url": "https://aistudio.google.com/docs/pricing.md",
+          "retrieved": "2026-12-16",
+          "verified_official": true,
+          "note": "Official standard price starting 2027-01-01 (Free Tier: Free of charge)."
+        }
+      }
+    },
+    "coverage": {
+      "complete": true,
+      "matched_keys": 26,
+      "union_keys": 26,
+      "arms": {
+        "A": {
+          "keys": 26,
+          "missing_from_union": 0
+        },
+        "B": {
+          "keys": 26,
+          "missing_from_union": 0
+        },
+        "C": {
+          "keys": 26,
+          "missing_from_union": 0
+        }
+      }
+    },
+    "note_small_n": "n is small (26 prompts x 1 repeat(s) across 3 arm(s)); confidence intervals are wide and repeats of the same prompt are not independent samples.",
+    "arm_settings": {
+      "A": {
+        "thinking_level": null
+      },
+      "B": {
+        "thinking_level": null
+      },
+      "C": {
+        "thinking_level": null
+      }
+    },
+    "reattempts": {
+      "keys": 4,
+      "by_arm": {
+        "A": 4,
+        "B": 0,
+        "C": 0
+      }
+    }
+  },
+  "arms": {
+    "A": {
+      "keys": 26,
+      "passes": 26,
+      "pass_rate": 1.0,
+      "wilson95": [
+        0.8712669561953784,
+        1.0
+      ],
+      "tokens": {
+        "input": 1871,
+        "output": 12064,
+        "reasoning": 11603
+      },
+      "cost_usd_est": {
+        "promo": {
+          "total": 0.04664325,
+          "per_key": 0.0017939711538461538
+        },
+        "standard": {
+          "total": 0.0932865,
+          "per_key": 0.0035879423076923076
+        }
+      },
+      "latency_ms": {
+        "p50": 24524.41490000001,
+        "p95": 101292.52372499969,
+        "n": 26
+      },
+      "latency_total_ms": {
+        "p50": 17929.655099998854,
+        "p95": 113895.96944999995,
+        "n": 11
+      },
+      "route_split": {
+        "rows_by_tier": {
+          "fast": 0,
+          "strong": 26
+        },
+        "final_by_tier": {
+          "fast": 0,
+          "strong": 26
+        }
+      },
+      "counts": {
+        "rows": 26,
+        "fallback_rows": 0,
+        "validation_escalations": 0,
+        "provider_fallbacks": 0,
+        "http_429": 1,
+        "retries": 5,
+        "error_rows": 0,
+        "failed_keys": 0,
+        "reattempted_keys": 4,
+        "superseded_error_rows": 5,
+        "superseded_ok_rows": 0
+      },
+      "by_task_type": {
+        "classification": {
+          "keys": 9,
+          "passes": 9,
+          "pass_rate": 1.0,
+          "wilson95": [
+            0.7008472464490407,
+            1.0
+          ],
+          "tokens": {
+            "input": 423,
+            "output": 1933,
+            "reasoning": 1922
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.007566,
+              "per_key": 0.0008406666666666666
+            },
+            "standard": {
+              "total": 0.015132,
+              "per_key": 0.0016813333333333333
+            }
+          },
+          "latency_ms": {
+            "p50": 26012.302200000704,
+            "p95": 63312.967100000606,
+            "n": 9
+          },
+          "latency_total_ms": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 0,
+              "strong": 9
+            },
+            "final_by_tier": {
+              "fast": 0,
+              "strong": 9
+            }
+          },
+          "counts": {
+            "rows": 9,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 0,
+            "retries": 3,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 0,
+            "superseded_error_rows": 0,
+            "superseded_ok_rows": 0
+          }
+        },
+        "extraction": {
+          "keys": 9,
+          "passes": 9,
+          "pass_rate": 1.0,
+          "wilson95": [
+            0.7008472464490407,
+            1.0
+          ],
+          "tokens": {
+            "input": 596,
+            "output": 5117,
+            "reasoning": 4725
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.01963575,
+              "per_key": 0.00218175
+            },
+            "standard": {
+              "total": 0.0392715,
+              "per_key": 0.0043635
+            }
+          },
+          "latency_ms": {
+            "p50": 31327.621500000532,
+            "p95": 90993.21490000037,
+            "n": 9
+          },
+          "latency_total_ms": {
+            "p50": 19203.676400000404,
+            "p95": 109045.31807000056,
+            "n": 3
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 0,
+              "strong": 9
+            },
+            "final_by_tier": {
+              "fast": 0,
+              "strong": 9
+            }
+          },
+          "counts": {
+            "rows": 9,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 1,
+            "retries": 2,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 3,
+            "superseded_error_rows": 4,
+            "superseded_ok_rows": 0
+          }
+        },
+        "reasoning": {
+          "keys": 8,
+          "passes": 8,
+          "pass_rate": 1.0,
+          "wilson95": [
+            0.6755843804891231,
+            1.0
+          ],
+          "tokens": {
+            "input": 852,
+            "output": 5014,
+            "reasoning": 4956
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.0194415,
+              "per_key": 0.0024301875
+            },
+            "standard": {
+              "total": 0.038883,
+              "per_key": 0.004860375
+            }
+          },
+          "latency_ms": {
+            "p50": 17518.954549999762,
+            "p95": 98303.85037499992,
+            "n": 8
+          },
+          "latency_total_ms": {
+            "p50": 17518.962599999213,
+            "p95": 98303.85863499943,
+            "n": 8
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 0,
+              "strong": 8
+            },
+            "final_by_tier": {
+              "fast": 0,
+              "strong": 8
+            }
+          },
+          "counts": {
+            "rows": 8,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 0,
+            "retries": 0,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 1,
+            "superseded_error_rows": 1,
+            "superseded_ok_rows": 0
+          }
+        }
+      }
+    },
+    "B": {
+      "keys": 26,
+      "passes": 25,
+      "pass_rate": 0.9615384615384616,
+      "wilson95": [
+        0.811068230080416,
+        0.9931781910230102
+      ],
+      "tokens": {
+        "input": 1871,
+        "output": 5181,
+        "reasoning": 4676
+      },
+      "cost_usd_est": {
+        "promo": {
+          "total": 0.0197526,
+          "per_key": 0.0007597153846153846
+        },
+        "standard": {
+          "total": 0.0380106,
+          "per_key": 0.0014619461538461537
+        }
+      },
+      "latency_ms": {
+        "p50": 1191.9554499982041,
+        "p95": 74818.16909999907,
+        "n": 26
+      },
+      "latency_total_ms": {
+        "p50": 21466.918299999634,
+        "p95": 204572.62552500056,
+        "n": 8
+      },
+      "route_split": {
+        "rows_by_tier": {
+          "fast": 19,
+          "strong": 8
+        },
+        "final_by_tier": {
+          "fast": 19,
+          "strong": 7
+        }
+      },
+      "counts": {
+        "rows": 27,
+        "fallback_rows": 1,
+        "validation_escalations": 0,
+        "provider_fallbacks": 1,
+        "http_429": 0,
+        "retries": 2,
+        "error_rows": 1,
+        "failed_keys": 0,
+        "reattempted_keys": 0,
+        "superseded_error_rows": 0,
+        "superseded_ok_rows": 0
+      },
+      "by_task_type": {
+        "classification": {
+          "keys": 9,
+          "passes": 9,
+          "pass_rate": 1.0,
+          "wilson95": [
+            0.7008472464490407,
+            1.0
+          ],
+          "tokens": {
+            "input": 423,
+            "output": 11,
+            "reasoning": 0
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.00015439999999999999,
+              "per_key": 1.7155555555555553e-05
+            },
+            "standard": {
+              "total": 0.00015439999999999999,
+              "per_key": 1.7155555555555553e-05
+            }
+          },
+          "latency_ms": {
+            "p50": 992.9450999989058,
+            "p95": 6022.901040001307,
+            "n": 9
+          },
+          "latency_total_ms": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 9,
+              "strong": 0
+            },
+            "final_by_tier": {
+              "fast": 9,
+              "strong": 0
+            }
+          },
+          "counts": {
+            "rows": 9,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 0,
+            "retries": 0,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 0,
+            "superseded_error_rows": 0,
+            "superseded_ok_rows": 0
+          }
+        },
+        "extraction": {
+          "keys": 9,
+          "passes": 8,
+          "pass_rate": 0.8888888888888888,
+          "wilson95": [
+            0.5649937852319399,
+            0.9801096286728695
+          ],
+          "tokens": {
+            "input": 596,
+            "output": 427,
+            "reasoning": 0
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.0012462999999999999,
+              "per_key": 0.00013847777777777775
+            },
+            "standard": {
+              "total": 0.0012462999999999999,
+              "per_key": 0.00013847777777777775
+            }
+          },
+          "latency_ms": {
+            "p50": 820.5014000013762,
+            "p95": 1228.9823599981898,
+            "n": 9
+          },
+          "latency_total_ms": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 9,
+              "strong": 0
+            },
+            "final_by_tier": {
+              "fast": 9,
+              "strong": 0
+            }
+          },
+          "counts": {
+            "rows": 9,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 0,
+            "retries": 0,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 0,
+            "superseded_error_rows": 0,
+            "superseded_ok_rows": 0
+          }
+        },
+        "reasoning": {
+          "keys": 8,
+          "passes": 8,
+          "pass_rate": 1.0,
+          "wilson95": [
+            0.6755843804891231,
+            1.0
+          ],
+          "tokens": {
+            "input": 852,
+            "output": 4743,
+            "reasoning": 4676
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.0183519,
+              "per_key": 0.0022939875
+            },
+            "standard": {
+              "total": 0.0366099,
+              "per_key": 0.0045762375
+            }
+          },
+          "latency_ms": {
+            "p50": 16594.604949999848,
+            "p95": 110073.36549999882,
+            "n": 8
+          },
+          "latency_total_ms": {
+            "p50": 21466.918299999634,
+            "p95": 204572.62552500056,
+            "n": 8
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 1,
+              "strong": 8
+            },
+            "final_by_tier": {
+              "fast": 1,
+              "strong": 7
+            }
+          },
+          "counts": {
+            "rows": 9,
+            "fallback_rows": 1,
+            "validation_escalations": 0,
+            "provider_fallbacks": 1,
+            "http_429": 0,
+            "retries": 2,
+            "error_rows": 1,
+            "failed_keys": 0,
+            "reattempted_keys": 0,
+            "superseded_error_rows": 0,
+            "superseded_ok_rows": 0
+          }
+        }
+      }
+    },
+    "C": {
+      "keys": 26,
+      "passes": 21,
+      "pass_rate": 0.8076923076923077,
+      "wilson95": [
+        0.6212336384535001,
+        0.9149306422821174
+      ],
+      "tokens": {
+        "input": 1871,
+        "output": 1364,
+        "reasoning": 0
+      },
+      "cost_usd_est": {
+        "promo": {
+          "total": 0.0039713,
+          "per_key": 0.00015274230769230768
+        },
+        "standard": {
+          "total": 0.0039713,
+          "per_key": 0.00015274230769230768
+        }
+      },
+      "latency_ms": {
+        "p50": 2488.5862000010093,
+        "p95": 6127.868649999073,
+        "n": 26
+      },
+      "latency_total_ms": {
+        "p50": null,
+        "p95": null,
+        "n": 0
+      },
+      "route_split": {
+        "rows_by_tier": {
+          "fast": 26,
+          "strong": 0
+        },
+        "final_by_tier": {
+          "fast": 26,
+          "strong": 0
+        }
+      },
+      "counts": {
+        "rows": 26,
+        "fallback_rows": 0,
+        "validation_escalations": 0,
+        "provider_fallbacks": 0,
+        "http_429": 0,
+        "retries": 0,
+        "error_rows": 0,
+        "failed_keys": 0,
+        "reattempted_keys": 0,
+        "superseded_error_rows": 0,
+        "superseded_ok_rows": 0
+      },
+      "by_task_type": {
+        "classification": {
+          "keys": 9,
+          "passes": 9,
+          "pass_rate": 1.0,
+          "wilson95": [
+            0.7008472464490407,
+            1.0
+          ],
+          "tokens": {
+            "input": 423,
+            "output": 11,
+            "reasoning": 0
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.00015439999999999999,
+              "per_key": 1.7155555555555553e-05
+            },
+            "standard": {
+              "total": 0.00015439999999999999,
+              "per_key": 1.7155555555555553e-05
+            }
+          },
+          "latency_ms": {
+            "p50": 2957.53490000061,
+            "p95": 5619.407660000434,
+            "n": 9
+          },
+          "latency_total_ms": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 9,
+              "strong": 0
+            },
+            "final_by_tier": {
+              "fast": 9,
+              "strong": 0
+            }
+          },
+          "counts": {
+            "rows": 9,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 0,
+            "retries": 0,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 0,
+            "superseded_error_rows": 0,
+            "superseded_ok_rows": 0
+          }
+        },
+        "extraction": {
+          "keys": 9,
+          "passes": 8,
+          "pass_rate": 0.8888888888888888,
+          "wilson95": [
+            0.5649937852319399,
+            0.9801096286728695
+          ],
+          "tokens": {
+            "input": 596,
+            "output": 425,
+            "reasoning": 0
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.0012413,
+              "per_key": 0.00013792222222222224
+            },
+            "standard": {
+              "total": 0.0012413,
+              "per_key": 0.00013792222222222224
+            }
+          },
+          "latency_ms": {
+            "p50": 2011.3324000012653,
+            "p95": 5441.6819999984,
+            "n": 9
+          },
+          "latency_total_ms": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 9,
+              "strong": 0
+            },
+            "final_by_tier": {
+              "fast": 9,
+              "strong": 0
+            }
+          },
+          "counts": {
+            "rows": 9,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 0,
+            "retries": 0,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 0,
+            "superseded_error_rows": 0,
+            "superseded_ok_rows": 0
+          }
+        },
+        "reasoning": {
+          "keys": 8,
+          "passes": 4,
+          "pass_rate": 0.5,
+          "wilson95": [
+            0.21521252682444186,
+            0.7847874731755582
+          ],
+          "tokens": {
+            "input": 852,
+            "output": 928,
+            "reasoning": 0
+          },
+          "cost_usd_est": {
+            "promo": {
+              "total": 0.0025756,
+              "per_key": 0.00032195
+            },
+            "standard": {
+              "total": 0.0025756,
+              "per_key": 0.00032195
+            }
+          },
+          "latency_ms": {
+            "p50": 4924.304449999909,
+            "p95": 6585.694975001206,
+            "n": 8
+          },
+          "latency_total_ms": {
+            "p50": null,
+            "p95": null,
+            "n": 0
+          },
+          "route_split": {
+            "rows_by_tier": {
+              "fast": 8,
+              "strong": 0
+            },
+            "final_by_tier": {
+              "fast": 8,
+              "strong": 0
+            }
+          },
+          "counts": {
+            "rows": 8,
+            "fallback_rows": 0,
+            "validation_escalations": 0,
+            "provider_fallbacks": 0,
+            "http_429": 0,
+            "retries": 0,
+            "error_rows": 0,
+            "failed_keys": 0,
+            "reattempted_keys": 0,
+            "superseded_error_rows": 0,
+            "superseded_ok_rows": 0
+          }
+        }
+      }
+    }
+  }
+}
