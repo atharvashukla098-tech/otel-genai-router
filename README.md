@@ -245,18 +245,19 @@ checks). No model grades another model. Output format is strict: extra prose fai
   `summary.json`'s `metadata.note_small_n` computes actual prompt/repeat/arm counts from the rows.
 - Span attribute names follow the OpenTelemetry GenAI semantic conventions (status: Development) as
   read on 2026-12-16. They may change.
-- Quota risk: an unverified free-tier limit
-  of 20 requests per day would not allow that before the deadline. Enable billing on the key, or run
-  `--repeats 1` first, or use `--max-calls` and resume on later days. With four arms the run needs
-  at least 189 strong-model keys (arm A 81, arm D 81, arm B reasoning 27) plus any escalations.
+- Quota limit: free-tier `gemini-3.6-flash` is capped at 20 requests per day per project
+  (`quotaId GenerateRequestsPerDayPerProjectPerModel-FreeTier`, resetting 13:30 IST). Under that
+  cap, `--repeats 1` across Arms A, B, and C (81 keys) took multi-day runs (`80/81` complete;
+  `rsn-09` Arm B pending next reset, Arm D unrun). Paid tier removes this cap for 3+ repeats and Arm D.
 - Known grader looseness: `rsn-08` accepts a numeric answer within 0.5, so a non-integer such as
   463.9 would pass. `cls-02`, `cls-05` and `ext-04` (location) have mild answer ambiguity. The
   prompt set is frozen with a pinned hash, so these are disclosed instead of changed.
-- The adapter sets a 120 s HTTP timeout per request, and any transport error is recorded as a retryable failed call. One development run completed both calls (the model IDs
-  answered), but the strong model returned `candidates_token_count` as null with
-  `thoughts_token_count` 94 for a one-word reply. Whether the visible answer tokens are missing from
-  the count or folded into the thoughts count is unverified, so output-token and cost figures for
-  the strong model may be understated. TODO: re-run smoke yourself and check.
+- The adapter sets a 120 s HTTP timeout per request, and any transport error is recorded as a
+  retryable failed call. An early development check on `gemini-3.8-flash` once returned
+  `candidates_token_count` as null with `thoughts_token_count` 94; however, across all 27 completed
+  live strong calls on `gemini-3.6-flash`, both `candidates_token_count` (`1`–`62` visible tokens)
+  and `thoughts_token_count` (`117`–`1,484` tokens) populated consistently (`output_tokens` =
+  `candidates + thoughts`).
 
 ## Threats to validity
 
@@ -272,7 +273,9 @@ checks). No model grades another model. Output format is strict: extra prose fai
   format is strict for every arm.
 - One provider and 27 domain-neutral prompts.
 - `temperature=0` may not make these models deterministic.
-- Token accounting (`candidates + thoughts`) is unverified.
+- Token accounting (`candidates + thoughts`) matches Google's published pricing rule ("Output price
+  (including thinking tokens)") and populated cleanly on all 27 `gemini-3.6-flash` calls, though exact
+  internal server billing formulas remain unobservable on `$0` Free Tier calls.
 - A resumed run can span several days, and the model may change between them.
 - Free-tier daily quota forces one repeat per key (--repeats 1), so there is no repeat variance.
   The strong model is fixed to gemini-3.6-flash for every strong row.
