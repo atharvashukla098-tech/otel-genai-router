@@ -4,10 +4,7 @@ A small Python 3.12 package that sends Gemini calls through a rule-based fast/st
 records each call as an OpenTelemetry GenAI span (written to `artifacts/traces.jsonl`, no Docker or
 collector). A benchmark compares four arms on a fixed, deterministically graded prompt set.
 
-MIT licensed. Status: code and offline tests are complete; a partial live free-tier run
-(`60` completed keys / `61` rows across arms A, B, and C, untracked in `artifacts/raw_runs.jsonl`)
-is in progress locally. Do not treat partial rows as a complete comparison; `summary.json` and
-charts will be generated once all arms match.
+MIT licensed. Status: code, offline tests (`235 passed`), and Linux CI are complete, and the live Gemini free-tier study (`--repeats 1`, `gemini-3.5-flash-lite` + `gemini-3.6-flash`) has completed **`80 / 81` keys** across Arms A, B, and C (`26 / 27` matched prompts across all three arms; `rsn-09` Arm B = `1` key pending daily free-tier reset, Arm D unrun due to the 20 req/day cap). Full details and matched-26 artifacts are in [Results and charts](#results-and-charts).
 
 ## Install
 
@@ -30,8 +27,8 @@ python -m pip install -c constraints.txt -e ".[dev,bench]"
 
 Regenerate it from a working environment with `python scripts\make_constraints.py`. Windows-only
 pins (for example `colorama`) are harmless on Linux. `summary.json` records the SHA-256 of
-`constraints.txt` as `metadata.constraints_sha256`. The CI workflow uses the same install line; it
-has not been run from this machine.
+`constraints.txt` as `metadata.constraints_sha256`. The CI workflow uses the same install line and
+passes on `ubuntu-latest` (GitHub Actions).
 
 ## Run offline (no API key, no network)
 
@@ -144,8 +141,13 @@ Decisions:
   answers with fast-model answers. The runner writes no row for that key (it stays pending), prints
   `daily free quota exhausted for <model>; N keys done, M pending; rerun after the reset`, and
   exits with code 3. Per-minute 429s keep the backoff behavior.
-- `analyze.py` refuses to summarize rows that contain more than one strong model.
-  The effective ids are in every row (`model`) and in `summary.json` (`metadata.models_by_tier`).
+- **Completed live free-tier data (`2026-12-15` to `2026-12-19`, `80 / 81` keys across Arms A, B, C):**
+  `arm A: 27/27`, `arm C: 27/27`, `arm B: 26/27` (`rsn-09` Arm B = 1 key pending daily free-tier
+  reset, `quota_retry_delay="74142s"`). `artifacts/matched_26_summary.json` and
+  `artifacts/charts_matched/*.png` summarize the **100%-matched `26`-prompt subset** across all
+  three arms (`cls-01..09`, `ext-01..09`, `rsn-01..08`), while `artifacts/summary.json`,
+  `artifacts/results_table.md`, and `artifacts/charts/*.png` record all `80` completed keys with an
+  explicit `INCOMPLETE RUN` marker. Arm D remains unrun (`0/27`) due to the `20` req/day free cap.
 
 Daily sequence (after 13:30 IST):
 
@@ -277,18 +279,58 @@ checks). No model grades another model. Output format is strict: extra prose fai
 
 ## Results and charts
 
-TODO: add after a real run. Generated charts will be `artifacts/charts/cost_vs_passrate.png`,
-`latency_p50_p95.png`, and `routing_split.png`. Charts built from `tests/fixtures/` carry a
-"SYNTHETIC FIXTURE" watermark and are refused in `artifacts/`.
+Live free-tier run (`--repeats 1`, fast `gemini-3.5-flash-lite`, strong `gemini-3.6-flash`;
+`80 / 81` keys complete, `26 / 27` prompts matched across Arms A, B, and C; `rsn-09` Arm B pending
+daily free-tier reset). All costs are list-price estimates (Free Tier billed `$0`); see
+`artifacts/results_table.md` (`80/81`) and `artifacts/matched_26_results_table.md` (`26/27`
+matched).
+
+### Matched 26-prompt comparison (`cls-01..09`, `ext-01..09`, `rsn-01..08`)
+
+| Arm | Policy | Keys | Pass rate (95% Wilson CI) | Est. cost promo / std (USD) | Latency P50 / P95 (ms) | Reasoning tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | Always strong (`gemini-3.6-flash`) | 26 | 26/26 (100.0%) [0.871, 1.000] | $0.046643 / $0.093286 | 24,524 / 101,293 | 11,603 (`96.2%` of output) |
+| B | Rule router (fast + strong) | 26 | 25/26 (96.2%) [0.811, 0.993] | $0.019753 / $0.038011 | 1,192 / 74,818 | 4,676 |
+| C | Always fast (`gemini-3.5-flash-lite`) | 26 | 21/26 (80.8%) [0.621, 0.915] | $0.003971 / $0.003971 | 2,489 / 6,128 | 0 |
+
+Full `80/81` totals in `artifacts/results_table.md`: Arm A `27/27 (100.0%)` (`12,176` reasoning
+tokens of `12,663` output, `$0.048959` promo / `$0.097919` std), Arm B `25/26 (96.2%)`, Arm C
+`21/27 (77.8%)`.
+
+Key measured findings from OTel spans and deterministic grades:
+- **Cost & latency vs. quality (matched `n=26`):** Rule-based routing cut estimated cost by
+  **57.7%** (promo) / **59.3%** (standard) and median API latency by **95.1%** (`24,524 ms` →
+  `1,192 ms`, ~20.6x faster) at a `-3.8` percentage-point pass-rate difference (`25/26` vs `26/26`),
+  while avoiding Always Fast's collapse on reasoning (`4/8 = 50.0%` matched, `4/9 = 44.4%` full).
+- **Hidden thinking-token tax on trivial classification:** All 3 arms scored `9/9 (100.0%)` on
+  classification, where `B` and `C` returned `11` total output tokens (`0` reasoning tokens, `993 ms`
+  P50 in B, `$0.000017`/call), whereas Always Strong (`A`) generated **`1,922` reasoning tokens**
+  (`26,012 ms` P50, `$0.000841`/call promo — ~49x promo / ~98x standard cost).
+- **Structural JSON Schema limits (`ext-02`):** In `B` and `C`, `gemini-3.5-flash-lite` returned
+  `"2026-05-06T09:30"` instead of `YYYY-MM-DD`, which passed the schema's `{"type": "string"}` check
+  (`0` Rule 4 escalations) while failing the deterministic grader (`8/9 = 88.9%` extraction).
+- **Live timeout fallback (`rsn-06` Arm B):** `gemini-3.6-flash` hit `504 DEADLINE_EXCEEDED` after
+  `119.4 s` and 1 retry, fell back (`provider_error_504`) to `gemini-3.5-flash-lite`, answered in
+  `553 ms`, and passed.
+
+![Matched 26-prompt per-task breakdown](artifacts/charts_matched/task_type_breakdown.png)
+![Matched 26-prompt cost vs pass rate](artifacts/charts_matched/cost_vs_passrate.png)
+![Matched 26-prompt latency P50/P95](artifacts/charts_matched/latency_p50_p95.png)
+![Matched 26-prompt routing split](artifacts/charts_matched/routing_split.png)
+
+Charts built from `tests/fixtures/` carry a `"SYNTHETIC FIXTURE"` watermark and are refused in
+`artifacts/`. Full-run (`80/81`) charts with `"INCOMPLETE RUN"` watermarks live in
+`artifacts/charts/`.
 
 ## Layout
 
 ```
 src/otel_genai_router/   pricing, tracer, router, exporters, smoke, providers/
 benchmarks/              prompts.jsonl, graders.py, run_benchmark.py, analyze.py, report.py,
-                         make_charts.py
+                         make_charts.py, make_task_chart.py
+artifacts/               live raw logs, summary JSON, markdown tables, 300 DPI charts
 examples/                use_in_another_app.py
 scripts/                 make_constraints.py
 tests/                   offline tests (fake provider, in-memory exporter)
-docs/poster_notes.md     bullet notes with TODO placeholders
+docs/poster_notes.md     factual poster notes from summary.json
 ```

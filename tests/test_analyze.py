@@ -105,9 +105,13 @@ def test_cli_writes_summary_to_given_path_and_refuses_artifacts(tmp_path):
     out = tmp_path / "summary.json"
     assert analyze.main(["--raw", str(FIXTURE), "--out", str(out)]) == 0
     assert json.loads(out.read_text())["metadata"]["fixture"] is True
-    refused = analyze.ARTIFACTS / "summary.json"
+    refused = analyze.ARTIFACTS / "fixture_summary_test_refused.json"
     assert analyze.main(["--raw", str(FIXTURE), "--out", str(refused)]) == 2
     assert not refused.exists()
+    existing = analyze.ARTIFACTS / "summary.json"
+    before = existing.read_bytes() if existing.exists() else None
+    assert analyze.main(["--raw", str(FIXTURE), "--out", str(existing)]) == 2
+    assert (existing.read_bytes() if existing.exists() else None) == before
 
 
 def _row(arm, level, repeat=1):

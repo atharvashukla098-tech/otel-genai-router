@@ -35,9 +35,12 @@ def test_three_charts_at_300_dpi(summary, tmp_path):
 
 
 def test_fixture_charts_refused_inside_artifacts(summary):
+    refused_dir = make_charts.ARTIFACTS / "fixture_charts_test_refused"
+    with pytest.raises(ValueError):
+        make_charts.make_charts(summary, refused_dir)
+    assert not refused_dir.exists()
     with pytest.raises(ValueError):
         make_charts.make_charts(summary, make_charts.ARTIFACTS / "charts")
-    assert not (make_charts.ARTIFACTS / "charts").exists()
 
 
 def test_fixture_watermark_drawn_only_for_fixture(summary, tmp_path, monkeypatch):
@@ -113,3 +116,18 @@ def test_charts_handle_zero_and_hundred_percent_pass_rates(tmp_path):
     assert summary["arms"]["D"]["pass_rate"] == 1.0
     paths = make_charts.make_charts(summary, tmp_path)
     assert len(paths) == 3 and all(p.exists() for p in paths)
+
+
+def test_task_type_chart_draws_300_dpi_and_refuses_fixture_in_artifacts(summary, tmp_path):
+    import make_task_chart
+
+    out = tmp_path / "task_type_breakdown.png"
+    src = tmp_path / "summary.json"
+    src.write_text(json.dumps(summary), encoding="utf-8")
+    assert make_task_chart.main(["--summary", str(src), "--out", str(out)]) == 0
+    width, height, ppu_x, ppu_y, unit = png_info(out)
+    assert (width, height) == (3450, 1440)
+    assert unit == 1 and round(ppu_x * 0.0254) == 300 == round(ppu_y * 0.0254)
+    refused = make_charts.ARTIFACTS / "charts" / "refused_task.png"
+    assert make_task_chart.main(["--summary", str(src), "--out", str(refused)]) == 2
+    assert not refused.exists()
